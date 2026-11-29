@@ -103,7 +103,21 @@ app.add_middleware(
 
 EXTENSOES_ACEITAS = EXTENSOES_TEXTO | EXTENSOES_IMAGEM | {".pdf"}
 TAMANHO_MAXIMO = 20 * 1024 * 1024  # 20 MiB
+MAX_ITENS_CENSURA = max(1, int(os.getenv("MAX_ITENS_CENSURA", "500")))
+MAX_TAMANHO_DADO = max(1, int(os.getenv("MAX_TAMANHO_DADO", "200")))
 CACHE_MAXIMO = 64  # entradas em memória; nada de PII gravado em disco
+
+# O tipo da resposta nunca vem do cabeçalho enviado pelo cliente.
+TIPOS_MIME = {
+    ".pdf": "application/pdf",
+    ".png": "image/png",
+    ".jpg": "image/jpeg",
+    ".jpeg": "image/jpeg",
+    ".webp": "image/webp",
+    ".bmp": "image/bmp",
+    ".tif": "image/tiff",
+    ".tiff": "image/tiff",
+}
 
 # OCR/PDF são CPU-bound: sem limite, várias requisições competem e ficam todas lentas.
 OCR_CONCORRENCIA = max(1, int(os.getenv("OCR_CONCORRENCIA", "2")))
@@ -423,6 +437,10 @@ def _itens_selecionados(campo: str | None) -> list[dict]:
         ) from None
     if not isinstance(bruto, list) or not bruto:
         raise HTTPException(400, "Selecione ao menos um dado para censurar.")
+    if len(bruto) > MAX_ITENS_CENSURA:
+        raise HTTPException(
+            400, f"Envie no máximo {MAX_ITENS_CENSURA} itens para censurar."
+        )
 
     selecionados = []
     for item in bruto:
@@ -431,6 +449,11 @@ def _itens_selecionados(campo: str | None) -> list[dict]:
         if not isinstance(dado, str) or not dado.strip():
             raise HTTPException(
                 400, "Cada item de 'itens' precisa ter um 'dado' não vazio."
+            )
+        if len(dado) > MAX_TAMANHO_DADO:
+            raise HTTPException(
+                400,
+                f"Cada 'dado' pode ter no máximo {MAX_TAMANHO_DADO} caracteres.",
             )
         if not isinstance(tipo, str):
             raise HTTPException(
@@ -514,7 +537,7 @@ def censurar(
         # metadados e anexos não são "conteúdo visível" e podem vazar dados.
         sufixo = perfil or "original"
         saida = conteudo
-        tipo_mime = arquivo.content_type or "application/octet-stream"
+        tipo_mime = TIPOS_MIME.get(extensao, "application/octet-stream")
         if extensao == ".pdf":
             try:
                 saida = limpar_pdf(conteudo)

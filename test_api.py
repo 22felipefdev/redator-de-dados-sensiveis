@@ -268,6 +268,58 @@ class TesteExtracaoDeTexto(unittest.TestCase):
         self.assertIn("529.982.247-25", texto)
 
 
+class TesteLimitesDeCensura(unittest.TestCase):
+    def _itens_manter(self, quantidade: int) -> str:
+        # Perfil interno com todos os níveis em "manter": chega ao caminho
+        # "sem itens selecionados" sem precisar censurar de fato.
+        return json.dumps(
+            [{"dado": "123.456.789-09", "tipo": "CPF"} for _ in range(quantidade)]
+        )
+
+    def _dados(self, itens: str, mime: str = "image/png") -> dict:
+        return {
+            "itens": itens,
+            "perfil": "interno",
+            "niveis": json.dumps({dominio: "manter" for dominio in dominios.DOMINIOS}),
+        }
+
+    def test_501_itens_sao_rejeitados(self):
+        resposta = cliente.post(
+            "/api/censurar",
+            files={"arquivo": ("teste.png", imagem_com_cpf(), "image/png")},
+            data=self._dados(self._itens_manter(501)),
+        )
+        self.assertEqual(resposta.status_code, 400)
+        self.assertIn("500 itens", resposta.json()["detail"])
+
+    def test_dado_maior_que_200_caracteres_e_rejeitado(self):
+        itens = json.dumps([{"dado": "a" * 201, "tipo": "CPF"}])
+        resposta = cliente.post(
+            "/api/censurar",
+            files={"arquivo": ("teste.png", imagem_com_cpf(), "image/png")},
+            data=self._dados(itens),
+        )
+        self.assertEqual(resposta.status_code, 400)
+        self.assertIn("200 caracteres", resposta.json()["detail"])
+
+    def test_500_itens_sao_aceitos(self):
+        resposta = cliente.post(
+            "/api/censurar",
+            files={"arquivo": ("teste.png", imagem_com_cpf(), "image/png")},
+            data=self._dados(self._itens_manter(500)),
+        )
+        self.assertEqual(resposta.status_code, 200)
+
+    def test_sem_itens_usa_mime_da_extensao(self):
+        resposta = cliente.post(
+            "/api/censurar",
+            files={"arquivo": ("teste.png", imagem_com_cpf(), "text/html")},
+            data=self._dados(self._itens_manter(1)),
+        )
+        self.assertEqual(resposta.status_code, 200)
+        self.assertEqual(resposta.headers["content-type"], "image/png")
+
+
 class TesteDecodificacaoDeTexto(unittest.TestCase):
     CONTEUDO = "Ação; João; 123.456.789-09"
 
