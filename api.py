@@ -20,9 +20,12 @@ from censura import (
     CensuraNaoVerificadaError,
     censurar_imagem,
     censurar_pdf,
+    limpar_pdf,
 )
 from detector import identificar_dados_sensiveis
+from dominios import DOMINIOS, dominio_de
 from ocr import EXTENSOES_IMAGEM, EXTENSOES_TEXTO, extrair_texto
+from perfis import PERFIS, publicos, validar_niveis
 from ocr_posicoes import analisar_imagem
 from presidio_detector import analisar_texto
 from regex_parser import extrair_evidencias
@@ -132,6 +135,8 @@ class ItemResponse(BaseModel):
     dado: str
     tipo: str
     risco: str
+    # Domínio da DPO: pessoal, sensivel, financeiro ou comportamental.
+    dominio: str = "sensivel"
     revisar: bool = False
     original: str | None = None
     # Campos opcionais preservam o contrato antigo; só itens de contexto os usam.
@@ -143,10 +148,18 @@ class ItemResponse(BaseModel):
     referencias_lgpd: list[ReferenciaResponse] = Field(default_factory=list)
 
 
+class PerfilResponse(BaseModel):
+    id: str
+    nome: str
+    niveis: dict[str, str]
+
+
 class AnaliseResponse(BaseModel):
     arquivo: str
     posicoes: PosicoesResponse | None = None
     itens: list[ItemResponse]
+    # Perfis e níveis vêm do servidor: o painel não inventa regra de exposição.
+    perfis: list[PerfilResponse] = Field(default_factory=list)
     # P3: o front avisa "sugestões indisponíveis" sem perguntar nada de IA.
     ia_contexto_disponivel: bool = False
 
@@ -191,6 +204,7 @@ def _itens_contexto(texto: str, confirmados: list) -> list[dict]:
                 "dado": sugestao["trecho"],
                 "tipo": sugestao["categoria"],
                 "risco": "contexto",
+                "dominio": dominio_de(sugestao["categoria"]),
                 "revisar": True,
                 "original": None,
                 "origem": "contexto",
@@ -332,6 +346,7 @@ def analisar(arquivo: UploadFile = File(...)):
             "dado": item.dado,
             "tipo": item.tipo,
             "risco": item.risco,
+            "dominio": dominio_de(item.tipo),
             "revisar": item.revisar,
             "original": item.original,
         }
@@ -353,6 +368,7 @@ def analisar(arquivo: UploadFile = File(...)):
         "arquivo": nome,
         "posicoes": posicoes,
         "itens": itens,
+        "perfis": publicos(),
         "ia_contexto_disponivel": _ia_disponivel(),
     }
 
@@ -388,22 +404,68 @@ def _itens_selecionados(campo: str | None) -> list[dict]:
             raise HTTPException(
                 400, "O 'tipo' de cada item precisa ser texto."
             )
-        selecionados.append({"dado": dado, "tipo": tipo})
+        dominio = item.get("dominio")
+        if dominio is not None and not isinstance(dominio, str):
+            raise HTTPException(
+                400, "O 'dominio' de cada item precisa ser texto."
+            )
+        selecionados.append({"dado": dado, "tipo": tipo, "dominio": dominio})
     return selecionados
 
 
+def _itens_para_perfil(
+    selecionados: list[dict], niveis: dict[str, str]
+) -> list[dict]:
+    """Aplica o nível de cada domínio; 'manter' sai da lista de censura.
+
+    O domínio vem do cliente quando ele conhece o tipo; se não vier ou for
+    desconhecido, o servidor classifica pelo tipo. Nível não reconhecido não
+    chega aqui: `validar_niveis` barrou antes.
+    """
+    itens = []
+    for item in selecionados:
+        dominio = item.get("dominio")
+        if dominio not in DOMINIOS:
+            dominio = dominio_de(item["tipo"])
+        if niveis.get(dominio, "remover") == "manter":
+            continue
+        copia = dict(item)
+        copia["modo"] = niveis.get(dominio, "remover")
+        itens.append(copia)
+    return itens
+
+
 @app.post("/api/censurar")
-def censurar(arquivo: UploadFile = File(...), itens: str | None = Form(None)):
+def censurar(
+    arquivo: UploadFile = File(...),
+    itens: str | None = Form(None),
+    perfil: str | None = Form(None),
+    niveis: str | None = Form(None),
+):
     """Censura PDF e imagem só nos itens que o cliente selecionou.
 
-    A escolha vem no campo `itens` (lista JSON de {dado, tipo}); cada item
-    é reconfirmado contra o próprio arquivo antes de qualquer alteração.
+    A escolha vem no campo `itens` (lista JSON de {dado, tipo, dominio});
+    `perfil` e `niveis` definem o que vira visível, mascarado ou removido.
+    Cada item censurado é reconfirmado contra o arquivo antes da alteração.
     """
     nome = Path(arquivo.filename or "").name
     extensao = Path(nome).suffix.lower()
     if extensao not in EXTENSOES_IMAGEM | {".pdf"}:
         raise HTTPException(400, MENSAGEM_INVALIDO)
-    selecionados = _itens_selecionados(itens)
+
+    if perfil is not None and perfil not in PERFIS:
+        raise HTTPException(400, "Perfil de destinatário desconhecido.")
+    if niveis is not None and perfil is None:
+        raise HTTPException(400, "Informe o perfil para ajustar os níveis.")
+    try:
+        bruto = json.loads(niveis) if niveis else None
+        niveis_validados = validar_niveis(bruto, perfil or "")
+    except (ValueError, TypeError):
+        raise HTTPException(400, "Os níveis enviados são inválidos.") from None
+
+    selecionados = _itens_para_perfil(
+        _itens_selecionados(itens), niveis_validados
+    )
 
     tamanho = arquivo.headers.get("content-length")
     if tamanho and tamanho.isdigit() and int(tamanho) > TAMANHO_MAXIMO:
@@ -414,6 +476,26 @@ def censurar(arquivo: UploadFile = File(...), itens: str | None = Form(None)):
         raise HTTPException(413, "Arquivo maior que o limite de 20 MB.")
     if not conteudo or not assinatura_valida(conteudo, extensao):
         raise HTTPException(400, MENSAGEM_INVALIDO)
+
+    if not selecionados:
+        # Perfil manteve todos os itens visíveis. Mesmo assim o PDF sai limpo:
+        # metadados e anexos não são "conteúdo visível" e podem vazar dados.
+        sufixo = perfil or "original"
+        saida = conteudo
+        tipo_mime = arquivo.content_type or "application/octet-stream"
+        if extensao == ".pdf":
+            try:
+                saida = limpar_pdf(conteudo)
+            except Exception:
+                raise HTTPException(400, MENSAGEM_INVALIDO) from None
+            tipo_mime = "application/pdf"
+        return StreamingResponse(
+            iter([saida]),
+            media_type=tipo_mime,
+            headers={
+                "Content-Disposition": f'attachment; filename="{Path(nome).stem}_{sufixo}{extensao}"'
+            },
+        )
 
     if not _limite_ocr.acquire(timeout=FILA_ESPERA):
         raise HTTPException(
@@ -430,12 +512,14 @@ def censurar(arquivo: UploadFile = File(...), itens: str | None = Form(None)):
                 texto = leitura["texto"]
                 censurado = censurar_imagem(conteudo, texto, selecionados)
                 tipo_mime = "image/png"
-                nome_saida = f"{Path(nome).stem}_censurado.png"
+                sufixo = perfil or "censurado"
+                nome_saida = f"{Path(nome).stem}_{sufixo}.png"
             else:
                 texto = extrair_texto(caminho)
                 censurado = censurar_pdf(conteudo, texto, selecionados)
                 tipo_mime = "application/pdf"
-                nome_saida = f"{Path(nome).stem}_censurado.pdf"
+                sufixo = perfil or "censurado"
+                nome_saida = f"{Path(nome).stem}_{sufixo}.pdf"
     except CensuraNaoVerificadaError:
         raise HTTPException(
             422,

@@ -1,6 +1,8 @@
 export type TipoArquivo = 'pdf' | 'imagem' | 'texto';
 export type ModoDeteccao = 'api' | 'local';
 export type OrigemDado = 'api' | 'contexto' | 'local' | 'manual';
+export type Dominio = 'pessoal' | 'sensivel' | 'financeiro' | 'comportamental';
+export type Nivel = 'manter' | 'mascarar' | 'remover';
 
 export interface Caixa {
     pagina: number;
@@ -43,6 +45,7 @@ export interface ReferenciaLgpd {
 export interface Dado {
     id: string;
     categoria: string;
+    dominio: Dominio;
     valor: string;
     caixas: Caixa[];
     pagina: number;
@@ -58,6 +61,7 @@ export interface ItemApi {
     dado: string;
     tipo: string;
     risco: string;
+    dominio?: Dominio;
     revisar: boolean;
     original: string | null;
     origem?: string;
@@ -72,10 +76,17 @@ export interface Posicoes {
     palavras: Trecho[];
 }
 
+export interface PerfilApi {
+    id: string;
+    nome: string;
+    niveis: Record<Dominio, Nivel>;
+}
+
 export interface RespostaApi {
     arquivo: string;
     posicoes: Posicoes | null;
     itens: ItemApi[];
+    perfis?: PerfilApi[];
     // Booleano apenas: provedor, modelo e chave nunca saem da API.
     ia_contexto_disponivel?: boolean;
 }

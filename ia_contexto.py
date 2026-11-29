@@ -8,6 +8,7 @@ import hashlib
 import logging
 import os
 import queue
+import re
 import threading
 import time
 from collections import OrderedDict
@@ -33,6 +34,8 @@ TIMEOUT = 30.0
 TEMPO_TOTAL = float(os.getenv("IA_TEMPO_TOTAL", "60"))
 CONFIANCA_MINIMA = 0.75
 MAX_SUGESTOES = 20
+# Mudar as regras do prompt precisa invalidar o cache sem reiniciar a API.
+VERSAO_PROMPT = 3
 CACHE_MAXIMO = 64
 _cache: OrderedDict[str, list[dict]] = OrderedDict()
 _cache_lock = threading.Lock()
@@ -99,38 +102,77 @@ def _localizar(trecho: str, texto: str, dica: int) -> int | None:
     return melhor
 
 
-def _ampliar_saude(texto: str, inicio: int, fim: int) -> tuple[int, int]:
-    """Inclui até 4 palavras anteriores na mesma frase de uma sugestão curta.
+# Uma linha em branco separa blocos. Uma oração que termina no fim da linha
+# também fecha o bloco; a continuação da mesma frase antes da quebra continua
+# valendo (ex.: uma linha longa que termina em " e" e segue na próxima).
+_LINHA_EM_BRANCO = re.compile(r"\r?\n[ \t]*\r?\n")
+_FIM_ORACAO_NA_LINHA = re.compile(r"[.!?;:](?=\s*\r?\n)")
 
-    Serve para "HIV" virar "portador do vírus HIV". Só usa o texto recebido:
-    nunca cria, corrige ou completa caractere algum.
+
+def _limitar_a_bloco(texto: str, inicio: int, fim: int) -> int:
+    """Corta a sugestão no primeiro limite de bloco depois do início."""
+    limites = []
+    separador = _LINHA_EM_BRANCO.search(texto, inicio, fim)
+    if separador:
+        limites.append(separador.start())
+    pontuacao = _FIM_ORACAO_NA_LINHA.search(texto, inicio, fim)
+    if pontuacao:
+        # A pontuação pertence ao bloco; a quebra de linha não.
+        limites.append(pontuacao.end())
+    if limites:
+        fim = min(limites)
+    while fim > inicio and texto[fim - 1].isspace():
+        fim -= 1
+    return fim
+
+
+def _separar_sobreposicoes(sugestoes: list[dict], texto: str) -> list[dict]:
+    """Recorta trechos sobrepostos para que cada sugestão tenha um só tipo.
+
+    Vai do menor para o maior: um nome dentro de um endereço vira nome, e o
+    endereço fica em dois trechos ao redor dele. A união do que será censurado
+    continua a mesma — só a rotulagem e as tarjas ficam mais precisas.
     """
-    max_palavras = 4
-    limitadores = set(".,;:!?()[]{}\n\r")
-    novo_inicio = inicio
-    palavras = 0
-    indice = inicio - 1
+    aceitos: list[dict] = []
+    ordem = sorted(
+        sugestoes,
+        key=lambda item: (item["fim"] - item["inicio"], item["inicio"]),
+    )
 
-    while indice >= 0 and palavras < max_palavras:
-        caractere = texto[indice]
-        if caractere in limitadores:
-            break
-        if caractere.isspace():
-            indice -= 1
-            continue
-        # Volta até o primeiro caractere da palavra anterior.
-        while (
-            indice >= 0
-            and not texto[indice].isspace()
-            and texto[indice] not in limitadores
-        ):
-            indice -= 1
-        novo_inicio = indice + 1
-        palavras += 1
-        while indice >= 0 and texto[indice].isspace():
-            indice -= 1
+    for candidato in ordem:
+        recortes = sorted(
+            (item["inicio"], item["fim"])
+            for item in aceitos
+            if item["inicio"] < candidato["fim"]
+            and candidato["inicio"] < item["fim"]
+        )
+        partes: list[tuple[int, int]] = []
+        cursor = candidato["inicio"]
+        for inicio, fim in recortes:
+            if inicio > cursor:
+                partes.append((cursor, min(inicio, candidato["fim"])))
+            cursor = max(cursor, fim)
+            if cursor >= candidato["fim"]:
+                break
+        if cursor < candidato["fim"]:
+            partes.append((cursor, candidato["fim"]))
 
-    return max(0, novo_inicio), fim
+        for inicio, fim in partes:
+            while inicio < fim and texto[inicio].isspace():
+                inicio += 1
+            while fim > inicio and texto[fim - 1].isspace():
+                fim -= 1
+            if fim - inicio < 3:
+                continue
+            parte = dict(candidato)
+            parte.update({
+                "trecho": texto[inicio:fim],
+                "inicio": inicio,
+                "fim": fim,
+            })
+            aceitos.append(parte)
+
+    return aceitos
 
 
 def _validar(sugestoes: list[SugestaoContexto], texto: str) -> list[dict]:
@@ -143,7 +185,12 @@ def _validar(sugestoes: list[SugestaoContexto], texto: str) -> list[dict]:
         inicio = _localizar(sugestao.trecho, texto, sugestao.inicio)
         if inicio is None:
             continue
-        fim = inicio + len(sugestao.trecho)
+        # O modelo pode devolver um bloco a mais; o servidor recorta nos
+        # limites gerais antes de transformar sugestão em item selecionável.
+        fim = _limitar_a_bloco(texto, inicio, inicio + len(sugestao.trecho))
+        if fim <= inicio:
+            continue
+        trecho = texto[inicio:fim]
         if sugestao.confianca < CONFIANCA_MINIMA:
             continue
 
@@ -155,17 +202,13 @@ def _validar(sugestoes: list[SugestaoContexto], texto: str) -> list[dict]:
         if not contexto:
             continue
 
-        # Doença curta ("HIV") ganha o trecho literal anterior da mesma frase.
-        if sugestao.categoria == "SAUDE" and len(sugestao.trecho.split()) <= 2:
-            inicio, fim = _ampliar_saude(texto, inicio, fim)
-
         chave = (inicio, fim, sugestao.categoria)
         if chave in vistas:
             continue
         vistas.add(chave)
 
         validadas.append({
-            "trecho": texto[inicio:fim],
+            "trecho": trecho,
             "inicio": inicio,
             "fim": fim,
             "categoria": sugestao.categoria,
@@ -175,7 +218,9 @@ def _validar(sugestoes: list[SugestaoContexto], texto: str) -> list[dict]:
         if len(validadas) >= MAX_SUGESTOES:
             break
 
-    return validadas
+    # O limite de 20 vale para a resposta do modelo; o recorte pode dividir
+    # um trecho em mais de uma parte, preservando toda a área sugerida.
+    return _separar_sobreposicoes(validadas, texto)
 
 
 def _consultar(texto: str, api_key: str) -> list[dict]:
@@ -219,8 +264,15 @@ def _consultar(texto: str, api_key: str) -> list[dict]:
                    política, filiação sindical ou partidária, vida sexual, orientação sexual,
                    planejamento familiar, dados genéticos/biométricos, origem étnica/racial,
                    filiação e menoridade. Também sinalize telefone (inclusive rotulado, se o formato for incomum), sexo, data de nascimento, registro profissional (o número de inscrição em CRM/CRF/OAB e conselhos, não a especialidade), número de plano de saúde e estado civil, mesmo quando o rótulo vier junto. O código descarta depois o que regex/Presidio já confirmou, então não precisa temer duplicata. SEXO é o campo civil "Masculino"/"Feminino"; identidade ou orientação use SEXUALIDADE ou ORIENTACAO_SEXUAL.
-                   Em SAUDE, copie a frase completa literal que contextualiza a condição
-                   (ex.: "portador do vírus HIV"), e não apenas a sigla ou o nome isolado.
+                   Em SAUDE, copie literalmente o bloco completo que envolva prescrição,
+                   posologia, forma de medicação, diagnóstico ou doença: inclua as frases
+                   consequentivas do MESMO bloco, mesmo nas linhas seguintes. Um bloco termina
+                   em linha em branco, ou no fim de uma oração que já fecha a linha; pare nesses
+                   limites e nunca inclua nada depois deles. Se a frase continuar antes da
+                   quebra de linha, ela ainda pertence ao bloco. Nunca inclua outro campo,
+                   rótulos, cabeçalhos ou assinaturas dentro do "trecho", como "Descrição do
+                   diagnóstico", "Prescrição" ou "Assinatura do médico". Não devolva só o nome
+                   do medicamento, a sigla ou um pedaço da frase.
                 6. Use somente uma destas categorias, em maiúsculas:
                    NOME_PESSOA, ENDERECO, SAUDE, RELIGIAO, POLITICA, SINDICATO, SEXUALIDADE,
                    ORIENTACAO_SEXUAL, PLANEJAMENTO_FAMILIAR, GENETICO_BIOMETRICO, ETNIA_RACA,
@@ -236,6 +288,11 @@ def _consultar(texto: str, api_key: str) -> list[dict]:
                 10. Não use campos extras. Não crie campo "motivo", "explicacao" ou similar.
                     Máximo de 20 sugestões, ordenadas por "inicio" crescente.
                 11. Se não houver nenhuma sugestão, devolva exatamente: {"sugestoes":[]}.
+                12. Cada sugestão deve conter um único tipo de dado. Nunca inclua um dado de
+                   outra categoria dentro do trecho, como nome de pessoa dentro de endereço.
+                   Se o bloco tiver mais de um tipo, devolva sugestões separadas e sem
+                   sobreposição. Em nome de pessoa, copie o nome completo literal do
+                   documento, incluindo os sobrenomes.
 
                 FORMATO OBRIGATÓRIO:
 
@@ -255,40 +312,32 @@ def _consultar(texto: str, api_key: str) -> list[dict]:
                 EXEMPLOS:
 
                 Documento:
-                "Paciente compareceu ao consultório. Relatado diagnóstico de diabetes e uso de metformina."
+                "Paciente compareceu ao consultório. Relatado diagnóstico de <condição> e uso de <medicamento>.\n\nConduta: retorno em <duração>."
                 Saída:
                 {
                   "sugestoes": [
                     {
-                      "trecho": "diagnóstico de diabetes",
-                      "inicio": 43,
-                      "fim": 66,
+                      "trecho": "diagnóstico de <condição> e uso de <medicamento>",
+                      "inicio": 45,
+                      "fim": 93,
                       "categoria": "SAUDE",
                       "contexto_presidio": ["Paciente", "diagnóstico", "consultório"],
                       "confianca": 0.93
-                    },
-                    {
-                      "trecho": "metformina",
-                      "inicio": 78,
-                      "fim": 88,
-                      "categoria": "SAUDE",
-                      "contexto_presidio": ["uso", "diagnóstico"],
-                      "confianca": 0.88
                     }
                   ]
                 }
 
                 Documento:
-                "Paciente portador do vírus HIV, em acompanhamento na clínica."
+                "Prescrição médica\n<medicamento> <dose> a cada <intervalo> por <duração>. Repouso relativo e\nhidratação oral.\nAssinatura do médico"
                 Saída:
                 {
                   "sugestoes": [
                     {
-                      "trecho": "portador do vírus HIV",
-                      "inicio": 9,
-                      "fim": 31,
+                      "trecho": "<medicamento> <dose> a cada <intervalo> por <duração>. Repouso relativo e\nhidratação oral.",
+                      "inicio": 18,
+                      "fim": 108,
                       "categoria": "SAUDE",
-                      "contexto_presidio": ["Paciente", "acompanhamento"],
+                      "contexto_presidio": ["Prescrição"],
                       "confianca": 0.94
                     }
                   ]
@@ -359,8 +408,10 @@ def _consultar(texto: str, api_key: str) -> list[dict]:
 
 
 def _chave_cache(texto: str) -> str:
-    """Cache por conteúdo: reenviar o mesmo documento não gasta cota de novo."""
-    return hashlib.sha256(texto.encode("utf-8")).hexdigest()
+    """Cache por conteúdo e versão das regras, sem gastar cota de novo."""
+    return hashlib.sha256(
+        f"{VERSAO_PROMPT}\0{texto}".encode("utf-8")
+    ).hexdigest()
 
 
 def _guardar_cache(chave: str, resultado: list[dict]) -> None:

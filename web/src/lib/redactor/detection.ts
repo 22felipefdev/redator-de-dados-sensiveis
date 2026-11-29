@@ -1,4 +1,4 @@
-import type { Caixa, Dado, ItemApi, Trecho } from './types';
+import type { Caixa, Dado, Dominio, ItemApi, Trecho } from './types';
 
 // Comparação tolerante a pontuação, espaços e acentos: o backend devolve o
 // valor normalizado, enquanto o PDF/OCR traz o texto como está no documento.
@@ -241,10 +241,21 @@ function origemDoItem(item: ItemApi): Dado['origem'] {
     return item.origem === 'contexto' ? 'contexto' : 'api';
 }
 
+// Servidor sem o campo novo (ou detecção local) cai em sensível: melhor
+// mostrar no grupo mais restritivo do que deixar o dado sem classificação.
+function dominioDoItem(item: ItemApi): Dominio {
+    return item.dominio ?? 'sensivel';
+}
+
+function dominioLocal(categoria: string): Dominio {
+    return categoria === 'Cartão' ? 'financeiro' : 'pessoal';
+}
+
 function comunDoItem(item: ItemApi, id: string, caixas: Caixa[], pagina: number): Dado {
     return {
         id,
         categoria: item.tipo,
+        dominio: dominioDoItem(item),
         valor: item.dado,
         caixas,
         pagina,
@@ -338,6 +349,7 @@ export function detectarLocalmente(indices: IndicePagina[]): Dado[] {
                     agrupados.set(chave, {
                         id: `local-${agrupados.size}`,
                         categoria: padrao.categoria,
+                        dominio: dominioLocal(padrao.categoria),
                         valor,
                         caixas,
                         pagina: caixas[0]?.pagina ?? 0,

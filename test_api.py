@@ -2,6 +2,7 @@
 import io
 import json
 import os
+import re
 import time
 import unittest
 import zlib
@@ -15,8 +16,10 @@ from PIL import Image, ImageDraw, ImageFont
 import instructor
 
 import api
+import dominios
 import ia_contexto
 import ocr_posicoes
+import perfis
 from censura import _caixas_correspondentes
 from api import app
 from detector import identificar_dados_sensiveis
@@ -24,6 +27,11 @@ from presidio_detector import analisar_texto
 from regex_parser import extrair_evidencias
 
 cliente = TestClient(app)
+
+
+def ocr_normalizado(imagem: Image.Image) -> str:
+    """Une as quebras que o OCR insere entre as linhas do rótulo."""
+    return " ".join(pytesseract.image_to_string(imagem, lang="por").split())
 
 
 def imagem_com_cpf() -> bytes:
@@ -117,6 +125,40 @@ def pdf_texto(*paginas: str) -> bytes:
         f"startxref\n{inicio_xref}\n%%EOF".encode()
     )
     return arquivo.getvalue()
+
+
+def pdf_com_objetos_ocultos() -> bytes:
+    """PDF com metadata, anotação, formulário e nome que podem vazar dado."""
+    with pikepdf.open(io.BytesIO(pdf_texto("CPF: 123.456.789-09", "sem alvo"))) as pdf:
+        pdf.docinfo[pikepdf.Name.Title] = pikepdf.String("segredo")
+        xmp = (
+            b'<?xpacket begin="" id="W5M0MpCehiHzreSzNTczkc9d"?>'
+            b'<x:xmpmeta xmlns:x="adobe:ns:meta/">'
+            b'<rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#">'
+            b'<rdf:Description rdf:about="" '
+            b'xmlns:dc="http://purl.org/dc/elements/1.1/">'
+            b"<dc:title>segredo</dc:title></rdf:Description>"
+            b"</rdf:RDF></x:xmpmeta>"
+            b'<?xpacket end="w"?>'
+        )
+        metadados = pdf.make_stream(xmp)
+        metadados.Type = pikepdf.Name.Metadata
+        metadados.Subtype = pikepdf.Name.XML
+        pdf.Root.Metadata = metadados
+        anotacao = pikepdf.Dictionary(
+            Type=pikepdf.Name.Annot,
+            Subtype=pikepdf.Name.Text,
+            Rect=pikepdf.Array([0, 0, 10, 10]),
+            Contents=pikepdf.String("segredo"),
+        )
+        pdf.pages[1].obj.Annots = pikepdf.Array([pdf.make_indirect(anotacao)])
+        pdf.Root.AcroForm = pikepdf.Dictionary(Fields=pikepdf.Array([]))
+        pdf.Root.Names = pikepdf.Dictionary(
+            JavaScript=pikepdf.Dictionary(Names=pikepdf.Array([]))
+        )
+        destino = io.BytesIO()
+        pdf.save(destino)
+        return destino.getvalue()
 
 
 def pdf_imagem(imagem: Image.Image, largura: float, altura: float) -> bytes:
@@ -532,9 +574,9 @@ class TesteAnalise(unittest.TestCase):
     def test_sugestao_da_ia_nao_vem_marcada(self):
         sugestoes = [
             {
-                "trecho": "diagnóstico de diabetes",
+                "trecho": "diagnóstico de <condição>",
                 "inicio": 43,
-                "fim": 66,
+                "fim": 68,
                 "categoria": "SAUDE",
                 "contexto_presidio": ["Paciente"],
                 "confianca": 0.93,
@@ -561,7 +603,7 @@ class TesteAnalise(unittest.TestCase):
             if item["origem"] == "contexto"
         ]
         self.assertEqual(len(contextuais), 1)
-        self.assertEqual(contextuais[0]["dado"], "diagnóstico de diabetes")
+        self.assertEqual(contextuais[0]["dado"], "diagnóstico de <condição>")
         self.assertEqual(contextuais[0]["tipo"], "SAUDE")
         self.assertFalse(contextuais[0]["selecionar_por_padrao"])
         self.assertTrue(contextuais[0]["revisar"])
@@ -572,9 +614,9 @@ class TesteAnalise(unittest.TestCase):
 
         sugestoes = [
             {
-                "trecho": "diagnóstico de diabetes",
+                "trecho": "diagnóstico de <condição>",
                 "inicio": 0,
-                "fim": 23,
+                "fim": 25,
                 "categoria": "SAUDE",
                 "contexto_presidio": ["diagnóstico"],
                 "confianca": 0.93,
@@ -589,7 +631,7 @@ class TesteAnalise(unittest.TestCase):
                 files={
                     "arquivo": (
                         "lgpd.txt",
-                        "diagnóstico de diabetes\n".encode("utf-8"),
+                        "diagnóstico de <condição>\n".encode("utf-8"),
                         "text/plain",
                     )
                 },
@@ -637,6 +679,55 @@ class TesteAnalise(unittest.TestCase):
         for categoria in novas:
             self.assertTrue(conhecimento_lgpd.referencias(categoria))
 
+    def test_sugestao_nao_arrasta_o_bloco_seguinte_para_o_painel(self):
+        texto = (
+            "Paciente diagnosticado como portador de <condição>.\n\n"
+            "Prazo de afastamento: <duração>.\n"
+        )
+        trecho = (
+            "diagnosticado como portador de <condição>.\n\n"
+            "Prazo de afastamento: <duração>."
+        )
+        sugestoes = [
+            ia_contexto.SugestaoContexto(
+                trecho=trecho,
+                inicio=texto.index(trecho),
+                fim=texto.index(trecho) + len(trecho),
+                categoria="SAUDE",
+                contexto_presidio=["Paciente"],
+                confianca=0.92,
+            )
+        ]
+
+        # Passa pela validação de verdade; só a chamada ao modelo é simulada.
+        def sugerir(texto_recebido):
+            return ia_contexto._validar(sugestoes, texto_recebido)
+
+        with (
+            patch.object(api, "IA_CONTEXTO", True),
+            patch(
+                "ia_contexto.sugerir_dados_sensiveis", side_effect=sugerir
+            ),
+        ):
+            resposta = cliente.post(
+                "/api/analisar",
+                files={
+                    "arquivo": (
+                        "atestado.txt", texto.encode("utf-8"), "text/plain"
+                    )
+                },
+            )
+        self.assertEqual(resposta.status_code, 200)
+        contextuais = [
+            item for item in resposta.json()["itens"]
+            if item["origem"] == "contexto"
+        ]
+        self.assertEqual(
+            [item["dado"] for item in contextuais],
+            ["diagnosticado como portador de <condição>."],
+        )
+        self.assertFalse(any("afastamento" in item["dado"] for item in contextuais))
+
     def test_sugestao_que_repite_confirmado_e_descartada(self):
         sugestoes = [
             {
@@ -678,11 +769,67 @@ class TesteAnalise(unittest.TestCase):
         self.assertEqual([item["tipo"] for item in contextuais], ["SEXO"])
         self.assertFalse(contextuais[0]["selecionar_por_padrao"])
 
-    def test_offsets_errados_sao_recalculados_pelo_trecho(self):
-        texto = "Paciente com diagnóstico de asma."
+    def test_validacao_nao_tem_expansao_especifica(self):
+        texto = (
+            "Prescrição médica\n"
+            "<medicamento> <dose> a cada <intervalo>.\n"
+            "Assinatura do médico\n"
+        )
         sugestoes = [
             ia_contexto.SugestaoContexto(
-                trecho="diagnóstico de asma",
+                trecho="<medicamento> <dose>",
+                inicio=0,
+                fim=20,
+                categoria="SAUDE",
+                contexto_presidio=["Prescrição"],
+                confianca=0.93,
+            )
+        ]
+        resultado = ia_contexto._validar(sugestoes, texto)
+        self.assertEqual(
+            [item["trecho"] for item in resultado], ["<medicamento> <dose>"]
+        )
+
+    def test_prompt_trata_saude_de_forma_geral(self):
+        from pathlib import Path
+
+        fonte = Path(ia_contexto.__file__).read_text(encoding="utf-8")
+        for termo in (
+            "prescrição", "posologia", "forma de medicação", "diagnóstico", "doença",
+        ):
+            self.assertIn(termo, fonte)
+
+        exemplos = fonte.split("EXEMPLOS:", 1)[1]
+        trechos_saude = [
+            trecho
+            for trecho in re.findall(r'"trecho": "([^"]+)"', exemplos)
+            if "<condição>" in trecho or "<medicamento>" in trecho
+        ]
+        self.assertEqual(len(trechos_saude), 2)
+        conectivos = {
+            "diagnóstico de",
+            "e uso de",
+            "a cada",
+            "por",
+            "Repouso relativo e hidratação oral",
+        }
+        marcadores = (
+            "<condição>", "<medicamento>", "<dose>", "<intervalo>", "<duração>",
+        )
+        for trecho in trechos_saude:
+            sem_marcadores = trecho.replace("\\n", " ")
+            for marcador in marcadores:
+                sem_marcadores = sem_marcadores.replace(marcador, "|")
+            for parte in sem_marcadores.split("|"):
+                parte = parte.strip(" .")
+                if parte:
+                    self.assertIn(parte, conectivos)
+
+    def test_offsets_errados_sao_recalculados_pelo_trecho(self):
+        texto = "Paciente com diagnóstico de <condição>."
+        sugestoes = [
+            ia_contexto.SugestaoContexto(
+                trecho="diagnóstico de <condição>",
                 inicio=0,  # errado de propósito, como o Gemini costuma devolver
                 fim=5,
                 categoria="SAUDE",
@@ -694,7 +841,7 @@ class TesteAnalise(unittest.TestCase):
 
         self.assertEqual(len(resultado), 1)
         item = resultado[0]
-        self.assertEqual(item["inicio"], texto.index("diagnóstico de asma"))
+        self.assertEqual(item["inicio"], texto.index("diagnóstico de <condição>"))
         self.assertEqual(texto[item["inicio"]:item["fim"]], item["trecho"])
 
     def test_modo_gemini_usa_function_calling(self):
@@ -724,10 +871,10 @@ class TesteAnalise(unittest.TestCase):
     def test_ia_lenta_guarda_resposta_tardia_em_cache(self):
         def consulta_lenta(_texto: str, _api_key: str):
             time.sleep(0.4)
-            return [{"trecho": "diagnóstico de diabetes"}]
+            return [{"trecho": "diagnóstico de <condição>"}]
 
-        texto = "Paciente com diagnóstico de diabetes."
-        esperado = [{"trecho": "diagnóstico de diabetes"}]
+        texto = "Paciente com diagnóstico de <condição>."
+        esperado = [{"trecho": "diagnóstico de <condição>"}]
         ia_contexto._cache.clear()
         with (
             patch.dict(os.environ, {"OPENROUTER_API_KEY": "teste"}),
@@ -747,9 +894,15 @@ class TesteAnalise(unittest.TestCase):
         ia_contexto._cache.clear()
 
 
-def selecao_json(*pares: tuple[str, str]) -> str:
+def selecao_json(*pares: tuple[str, ...]) -> str:
     """Campo `itens` do POST /api/censurar, no formato que o cliente envia."""
-    return json.dumps([{"dado": dado, "tipo": tipo} for dado, tipo in pares])
+    itens = []
+    for par in pares:
+        item = {"dado": par[0], "tipo": par[1]}
+        if len(par) > 2:
+            item["dominio"] = par[2]
+        itens.append(item)
+    return json.dumps(itens)
 
 
 class TesteCensura(unittest.TestCase):
@@ -764,6 +917,37 @@ class TesteCensura(unittest.TestCase):
         self.assertEqual(resposta.headers["content-type"], "image/png")
         imagem = Image.open(io.BytesIO(resposta.content)).convert("RGB")
         texto_ocr = pytesseract.image_to_string(imagem, lang="por")
+        self.assertNotIn("123.456.789-09", texto_ocr)
+
+    def test_imagem_censurada_identifica_o_tipo_removido(self):
+        resposta = cliente.post(
+            "/api/censurar",
+            files={"arquivo": ("teste.png", imagem_com_cpf(), "image/png")},
+            data={"itens": selecao_json(("123.456.789-09", "CPF"))},
+        )
+        self.assertEqual(resposta.status_code, 200)
+        imagem = Image.open(io.BytesIO(resposta.content)).convert("RGB")
+        texto_ocr = ocr_normalizado(imagem)
+        self.assertIn("aqui havia um CPF", texto_ocr)
+        self.assertNotIn("123.456.789-09", texto_ocr)
+
+    def test_pdf_censurado_identifica_o_tipo_removido(self):
+        resposta = cliente.post(
+            "/api/censurar",
+            files={
+                "arquivo": (
+                    "teste.pdf",
+                    pdf_texto("CPF: 123.456.789-09"),
+                    "application/pdf",
+                )
+            },
+            data={"itens": selecao_json(("123.456.789-09", "CPF"))},
+        )
+        self.assertEqual(resposta.status_code, 200)
+        with pdfplumber.open(io.BytesIO(resposta.content)) as resultado:
+            imagem = resultado.pages[0].to_image(resolution=300).original
+        texto_ocr = ocr_normalizado(imagem)
+        self.assertIn("aqui havia um CPF", texto_ocr)
         self.assertNotIn("123.456.789-09", texto_ocr)
 
     def test_pdf_censurado_remove_cpf_confirmado(self):
@@ -1254,6 +1438,372 @@ class TestEmailQuebrado(unittest.TestCase):
             texto = pytesseract.image_to_string(imagem, lang="por")
             self.assertNotIn("mariana.almeida", texto)
             self.assertNotIn("e.com", texto)
+
+
+class TesteHigienePdf(unittest.TestCase):
+    def test_saida_nao_guarda_objetos_ocultos(self):
+        resposta = cliente.post(
+            "/api/censurar",
+            files={
+                "arquivo": (
+                    "higiene.pdf",
+                    pdf_com_objetos_ocultos(),
+                    "application/pdf",
+                )
+            },
+            data={"itens": selecao_json(("123.456.789-09", "CPF"))},
+        )
+        self.assertEqual(resposta.status_code, 200)
+
+        with pikepdf.open(io.BytesIO(resposta.content)) as saida:
+            self.assertEqual(len(saida.docinfo), 0)
+            for chave in (
+                "/Names", "/AcroForm", "/Metadata", "/JavaScript",
+                "/OpenAction", "/Outlines", "/Dests",
+            ):
+                self.assertNotIn(chave, saida.Root)
+            for pagina in saida.pages:
+                for chave in ("/Annots", "/AA", "/Metadata"):
+                    self.assertNotIn(chave, pagina.obj)
+        self.assertNotIn(b"segredo", resposta.content)
+
+    def test_copia_sem_censura_tambem_e_higienizada(self):
+        resposta = cliente.post(
+            "/api/censurar",
+            files={
+                "arquivo": (
+                    "higiene.pdf",
+                    pdf_com_objetos_ocultos(),
+                    "application/pdf",
+                )
+            },
+            data={
+                "itens": selecao_json(("123.456.789-09", "CPF", "pessoal")),
+                "perfil": "interno",
+            },
+        )
+        self.assertEqual(resposta.status_code, 200)
+        with pikepdf.open(io.BytesIO(resposta.content)) as saida:
+            self.assertEqual(len(saida.docinfo), 0)
+            self.assertNotIn("/Names", saida.Root)
+            self.assertNotIn("/AcroForm", saida.Root)
+            self.assertNotIn("/Metadata", saida.Root)
+            for pagina in saida.pages:
+                self.assertNotIn("/Annots", pagina.obj)
+        self.assertNotIn(b"segredo", resposta.content)
+
+
+class TestePerfis(unittest.TestCase):
+    def test_niveis_padrao_e_ajustes(self):
+        self.assertEqual(
+            perfis.nivel_padrao("externo", "pessoal"), "remover"
+        )
+        self.assertEqual(
+            perfis.validar_niveis(None, "interno")["pessoal"], "manter"
+        )
+        ajustados = perfis.validar_niveis(
+            {"pessoal": "mascarar"}, "interno"
+        )
+        self.assertEqual(ajustados["pessoal"], "mascarar")
+        self.assertEqual(ajustados["sensivel"], "remover")
+        with self.assertRaises(ValueError):
+            perfis.validar_niveis({"pessoal": "visivel"}, "interno")
+        with self.assertRaises(ValueError):
+            perfis.validar_niveis({"inexistente": "remover"}, "interno")
+
+    def test_analise_devolve_os_perfis(self):
+        resposta = cliente.post(
+            "/api/analisar",
+            files={"arquivo": ("perfis.txt", b"CPF: 123.456.789-09\n", "text/plain")},
+        )
+        self.assertEqual(resposta.status_code, 200)
+        dados = resposta.json()
+        self.assertEqual(
+            [perfil["id"] for perfil in dados["perfis"]],
+            ["interno", "auditoria", "externo"],
+        )
+        self.assertEqual(
+            dados["perfis"][0]["niveis"]["pessoal"], "manter"
+        )
+
+    def test_perfil_que_mantem_o_dominio_devolve_o_original(self):
+        original = imagem_com_cpf()
+        resposta = cliente.post(
+            "/api/censurar",
+            files={"arquivo": ("cpf.png", original, "image/png")},
+            data={
+                "itens": selecao_json(("123.456.789-09", "CPF", "pessoal")),
+                "perfil": "interno",
+            },
+        )
+        self.assertEqual(resposta.status_code, 200)
+        self.assertEqual(resposta.content, original)
+        self.assertIn("_interno.png", resposta.headers["content-disposition"])
+
+    def test_perfil_externo_remove_o_dado(self):
+        resposta = cliente.post(
+            "/api/censurar",
+            files={"arquivo": ("cpf.png", imagem_com_cpf(), "image/png")},
+            data={
+                "itens": selecao_json(("123.456.789-09", "CPF", "pessoal")),
+                "perfil": "externo",
+            },
+        )
+        self.assertEqual(resposta.status_code, 200)
+        imagem = Image.open(io.BytesIO(resposta.content))
+        self.assertNotIn(
+            "123.456.789-09", pytesseract.image_to_string(imagem, lang="por")
+        )
+
+    def test_mascarar_nao_devolve_o_valor_completo_e_difere_de_remover(self):
+        arquivo = imagem_com_cpf()
+        selecao = selecao_json(("123.456.789-09", "CPF", "pessoal"))
+        comum = {
+            "itens": selecao,
+            "perfil": "interno",
+            "niveis": json.dumps({"pessoal": "mascarar"}),
+        }
+        mascarado = cliente.post(
+            "/api/censurar",
+            files={"arquivo": ("cpf.png", arquivo, "image/png")},
+            data=comum,
+        )
+        removido = cliente.post(
+            "/api/censurar",
+            files={"arquivo": ("cpf.png", arquivo, "image/png")},
+            data={
+                "itens": selecao,
+                "perfil": "externo",
+            },
+        )
+        self.assertEqual(mascarado.status_code, 200)
+        self.assertEqual(removido.status_code, 200)
+        self.assertNotEqual(mascarado.content, removido.content)
+        self.assertNotIn(
+            "123.456.789-09",
+            pytesseract.image_to_string(
+                Image.open(io.BytesIO(mascarado.content)), lang="por"
+            ),
+        )
+
+    def test_perfil_e_niveis_invalidos_sao_recusados(self):
+        comum = {
+            "files": {"arquivo": ("cpf.png", imagem_com_cpf(), "image/png")},
+            "data": {"itens": selecao_json(("123.456.789-09", "CPF"))},
+        }
+        resposta = cliente.post(
+            "/api/censurar",
+            files=comum["files"],
+            data={**comum["data"], "perfil": "inexistente"},
+        )
+        self.assertEqual(resposta.status_code, 400)
+
+        resposta = cliente.post(
+            "/api/censurar",
+            files=comum["files"],
+            data={
+                **comum["data"],
+                "perfil": "externo",
+                "niveis": json.dumps({"pessoal": "visivel"}),
+            },
+        )
+        self.assertEqual(resposta.status_code, 400)
+
+
+class TesteSeparacaoDeBlocos(unittest.TestCase):
+    def test_sobreposicao_separa_o_nome_do_endereco(self):
+        texto = (
+            "Endereço\n3670 West For Drive,\nCarlos Silveira\n"
+            "Hallandale Beach, FL, 33009"
+        )
+        endereco = (
+            "3670 West For Drive,\nCarlos Silveira\nHallandale Beach, FL, 33009"
+        )
+        nome = "Carlos Silveira"
+        sugestoes = [
+            ia_contexto.SugestaoContexto(
+                trecho=endereco,
+                inicio=texto.index(endereco),
+                fim=texto.index(endereco) + len(endereco),
+                categoria="ENDERECO",
+                contexto_presidio=["Endereço"],
+                confianca=0.9,
+            ),
+            ia_contexto.SugestaoContexto(
+                trecho=nome,
+                inicio=texto.index(nome),
+                fim=texto.index(nome) + len(nome),
+                categoria="NOME_PESSOA",
+                contexto_presidio=["Endereço"],
+                confianca=0.9,
+            ),
+        ]
+
+        resultado = ia_contexto._validar(sugestoes, texto)
+
+        self.assertEqual(
+            [(item["categoria"], item["trecho"]) for item in resultado],
+            [
+                ("NOME_PESSOA", nome),
+                ("ENDERECO", "3670 West For Drive,"),
+                ("ENDERECO", "Hallandale Beach, FL, 33009"),
+            ],
+        )
+        # Nenhum dado da área sugerida se perde com o recorte (só as quebras
+        # de linha nas bordas são aparadas).
+        self.assertEqual(
+            "".join(
+                item["trecho"]
+                for item in sorted(resultado, key=lambda item: item["inicio"])
+            ),
+            endereco.replace("\n", ""),
+        )
+
+    def test_linha_em_branco_limita_o_bloco(self):
+        texto = (
+            "Paciente diagnosticado como portador de <condição>.\n\n"
+            "Prazo de afastamento: <duração>.\n"
+        )
+        trecho = (
+            "diagnosticado como portador de <condição>.\n\n"
+            "Prazo de afastamento: <duração>."
+        )
+        sugestoes = [
+            ia_contexto.SugestaoContexto(
+                trecho=trecho,
+                inicio=texto.index(trecho),
+                fim=texto.index(trecho) + len(trecho),
+                categoria="SAUDE",
+                contexto_presidio=["Paciente"],
+                confianca=0.92,
+            )
+        ]
+
+        resultado = ia_contexto._validar(sugestoes, texto)
+
+        self.assertEqual(len(resultado), 1)
+        self.assertEqual(
+            resultado[0]["trecho"],
+            "diagnosticado como portador de <condição>.",
+        )
+        self.assertNotIn("afastamento", resultado[0]["trecho"])
+
+    def test_ponto_no_fim_da_linha_tambem_limita_o_bloco(self):
+        texto = (
+            "Paciente com diagnóstico de <condição>.\n"
+            "Deve permanecer afastado por <duração>.\n"
+        )
+        trecho = (
+            "diagnóstico de <condição>.\n"
+            "Deve permanecer afastado por <duração>."
+        )
+        sugestoes = [
+            ia_contexto.SugestaoContexto(
+                trecho=trecho,
+                inicio=texto.index(trecho),
+                fim=texto.index(trecho) + len(trecho),
+                categoria="SAUDE",
+                contexto_presidio=["Paciente"],
+                confianca=0.93,
+            )
+        ]
+
+        resultado = ia_contexto._validar(sugestoes, texto)
+
+        self.assertEqual(len(resultado), 1)
+        self.assertEqual(resultado[0]["trecho"], "diagnóstico de <condição>.")
+
+    def test_trecho_igual_de_outra_categoria_e_descartado(self):
+        texto = "Paciente Feminino."
+        sugestoes = [
+            ia_contexto.SugestaoContexto(
+                trecho="Feminino",
+                inicio=texto.index("Feminino"),
+                fim=texto.index("Feminino") + len("Feminino"),
+                categoria=categoria,
+                contexto_presidio=["Paciente"],
+                confianca=0.9,
+            )
+            for categoria in ("SEXO", "SAUDE")
+        ]
+
+        resultado = ia_contexto._validar(sugestoes, texto)
+
+        self.assertEqual(len(resultado), 1)
+        self.assertEqual(resultado[0]["categoria"], "SEXO")
+
+    def test_prompt_nao_junta_blocos_nem_rotulos(self):
+        from pathlib import Path
+
+        fonte = Path(ia_contexto.__file__).read_text(encoding="utf-8")
+        for trecho in (
+            "rótulos, cabeçalhos ou assinaturas",
+            "Um bloco termina",
+            "linha em branco",
+            "Cada sugestão deve conter um único tipo de dado",
+            "copie o nome completo literal do",
+        ):
+            self.assertIn(trecho, fonte)
+        self.assertNotIn("até o próximo rótulo do documento", fonte)
+
+    def test_mudar_as_regras_invalida_o_cache(self):
+        chave = ia_contexto._chave_cache("Paciente em acompanhamento.")
+        with patch.object(ia_contexto, "VERSAO_PROMPT", 99):
+            self.assertNotEqual(
+                ia_contexto._chave_cache("Paciente em acompanhamento."), chave
+            )
+
+
+class TesteDominios(unittest.TestCase):
+    def test_classificacao_nos_quatro_dominios(self):
+        casos = {
+            "CPF": "pessoal",
+            "Telefone": "pessoal",
+            "Cartão de crédito": "financeiro",
+            "Conta bancária": "financeiro",
+            "SAUDE": "sensivel",
+            "COMPORTAMENTAL": "comportamental",
+            "tipo novo": "sensivel",
+            None: "sensivel",
+        }
+        for tipo, esperado in casos.items():
+            self.assertEqual(dominios.dominio_de(tipo), esperado)
+
+    def test_api_devolve_dominio_em_cada_item(self):
+        conteudo = (
+            b"CPF: 123.456.789-09\n"
+            b"Agencia: 1234-5\n"
+            b"Paciente em acompanhamento.\n"
+        )
+        sugestoes = [
+            {
+                "trecho": "Paciente em acompanhamento.",
+                "inicio": 0,
+                "fim": 27,
+                "categoria": "SAUDE",
+                "contexto_presidio": ["Paciente"],
+                "confianca": 0.9,
+            }
+        ]
+        with (
+            patch.object(api, "IA_CONTEXTO", True),
+            patch("ia_contexto.sugerir_dados_sensiveis", return_value=sugestoes),
+        ):
+            resposta = cliente.post(
+                "/api/analisar",
+                files={
+                    "arquivo": ("dominios.txt", conteudo, "text/plain")
+                },
+            )
+
+        self.assertEqual(resposta.status_code, 200)
+        por_tipo = {
+            (item["tipo"], item["origem"]): item["dominio"]
+            for item in resposta.json()["itens"]
+        }
+        self.assertEqual(por_tipo[("CPF", "deteccao")], "pessoal")
+        self.assertEqual(por_tipo[("Agência bancária", "deteccao")], "financeiro")
+        self.assertEqual(por_tipo[("SAUDE", "contexto")], "sensivel")
 
 
 if __name__ == "__main__":

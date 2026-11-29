@@ -1,4 +1,4 @@
-import type { RespostaApi } from './types';
+import type { Dominio, Nivel, RespostaApi } from './types';
 
 const STATUS_INDISPONIVEL = [404, 502, 504];
 
@@ -51,6 +51,7 @@ export async function analisarNaApi(
 export interface ItemEscolhido {
     dado: string;
     tipo: string;
+    dominio?: Dominio;
 }
 
 /**
@@ -61,6 +62,8 @@ export interface ItemEscolhido {
 export async function censurarNaApi(
     arquivo: File,
     itens: ItemEscolhido[],
+    perfil?: string,
+    niveis?: Record<Dominio, Nivel>,
 ): Promise<Blob> {
     const controlador = new AbortController();
     const temporizador = window.setTimeout(() => controlador.abort(), 90_000);
@@ -69,6 +72,10 @@ export async function censurarNaApi(
         const formulario = new FormData();
         formulario.append('arquivo', arquivo);
         formulario.append('itens', JSON.stringify(itens));
+        if (perfil) {
+            formulario.append('perfil', perfil);
+            formulario.append('niveis', JSON.stringify(niveis ?? {}));
+        }
 
         const resposta = await fetch('/api/censurar', {
             method: 'POST',

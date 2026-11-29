@@ -5,7 +5,7 @@ import zlib
 import pdfplumber
 import pikepdf
 import pytesseract
-from PIL import Image, ImageDraw, ImageOps
+from PIL import Image, ImageDraw, ImageFont, ImageOps
 
 from detector import identificar_dados_sensiveis
 from presidio_detector import analisar_texto
@@ -15,6 +15,12 @@ from regex_parser import QUEBRA_LINHA, extrair_evidencias
 RESOLUCAO_DPI = 300
 # Margem do retângulo preto (~2 pt), equivalente à anterior de 4 px a 144 DPI.
 MARGEM_PX = round(2 * RESOLUCAO_DPI / 72)
+# "mascarar" mantém visível só o fim da última palavra do dado.
+FRACAO_VISIVEL = 0.25
+# Rótulo escrito dentro da tarja quando o dado foi removido por completo.
+# Tamanho fixo: garante que o OCR consiga ler o rótulo em qualquer documento.
+ESPACO_ROTULO = 2
+TAMANHO_ROTULO = 18
 
 
 class CensuraNaoVerificadaError(ValueError):
@@ -62,7 +68,7 @@ def _alvos_confirmados(texto: str) -> list[set[str]]:
 
 def _alvos_selecionados(
     texto: str, itens: list[dict]
-) -> tuple[list[set[str]], set[str]]:
+) -> tuple[list[set[str]], set[str], list[str], list[str]]:
     """Converte a escolha do cliente em alvos de censura.
 
     Item confirmado por regex/Presidio entra com todos os formatos do valor.
@@ -77,13 +83,19 @@ def _alvos_selecionados(
 
     alvos: list[set[str]] = []
     literais: set[str] = set()
+    modos: list[str] = []
+    tipos: list[str] = []
     for selecao in itens:
-        item = confirmados.get((selecao["dado"], selecao.get("tipo", "")))
+        modo = selecao.get("modo", "remover")
+        tipo = selecao.get("tipo", "")
+        item = confirmados.get((selecao["dado"], tipo))
         if item is not None:
             candidatos = {item.dado}
             if item.original:
                 candidatos.add(item.original)
             alvos.append(_variantes(candidatos))
+            modos.append(modo)
+            tipos.append(tipo)
             continue
         literal = selecao["dado"]
         if literal not in texto:
@@ -91,8 +103,10 @@ def _alvos_selecionados(
                 "Um item selecionado não pôde ser localizado no arquivo."
             )
         alvos.append(_variantes({literal}))
+        modos.append(modo)
+        tipos.append(tipo)
         literais.add(_normalizar(literal))
-    return alvos, literais
+    return alvos, literais, modos, tipos
 
 
 def _palavras_ocr(imagem: Image.Image) -> list[dict]:
@@ -245,9 +259,196 @@ def _caixas_correspondentes(
     return caixas
 
 
+# Rótulos genéricos: nunca nomeiam a condição ou o produto encontrados.
+_ROTULOS_TIPO = {
+    "CPF": "aqui havia um CPF",
+    "CNPJ": "aqui havia um CNPJ",
+    "RG": "aqui havia um RG",
+    "E-mail": "aqui havia um e-mail",
+    "Telefone": "aqui havia um telefone",
+    "TELEFONE": "aqui havia um telefone",
+    "Data de nascimento": "aqui havia uma data de nascimento",
+    "DATA_NASCIMENTO": "aqui havia uma data de nascimento",
+    "Número de ofício": "aqui havia um número de ofício",
+    "Cartão de crédito": "aqui havia um cartão de crédito",
+    "Agência bancária": "aqui havia uma agência bancária",
+    "Conta bancária": "aqui havia uma conta bancária",
+    "Chave PIX": "aqui havia uma chave PIX",
+    "NOME_PESSOA": "aqui havia um nome",
+    "ENDERECO": "aqui havia um endereço",
+    "SAUDE": "aqui havia um dado de saúde",
+    "RELIGIAO": "aqui havia uma religião",
+    "POLITICA": "aqui havia uma opinião política",
+    "SINDICATO": "aqui havia uma filiação sindical",
+    "SEXUALIDADE": "aqui havia um dado sobre vida sexual",
+    "ORIENTACAO_SEXUAL": "aqui havia uma orientação sexual",
+    "PLANEJAMENTO_FAMILIAR": "aqui havia um dado de planejamento familiar",
+    "GENETICO_BIOMETRICO": "aqui havia um dado genético ou biométrico",
+    "ETNIA_RACA": "aqui havia uma origem étnica ou racial",
+    "FILIACAO": "aqui havia uma filiação",
+    "MENOR_IDADE": "aqui havia uma menoridade",
+    "SEXO": "aqui havia o sexo",
+    "REGISTRO_PROFISSIONAL": "aqui havia um registro profissional",
+    "PLANO_SAUDE": "aqui havia um plano de saúde",
+    "ESTADO_CIVIL": "aqui havia o estado civil",
+}
+_ROTULOS = {chave.casefold(): valor for chave, valor in _ROTULOS_TIPO.items()}
+_FONTES_ROTULO = (
+    "DejaVuSans.ttf",
+    "arial.ttf",
+    r"C:\Windows\Fonts\arial.ttf",
+    "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf",
+)
+
+
+def _rotulo_de(tipo: str) -> str:
+    """Texto curto que diz o tipo removido, sem revelar o valor."""
+    return _ROTULOS.get((tipo or "").strip().casefold(), "aqui havia um dado sensível")
+
+
+def _fonte_rotulo(tamanho: int):
+    for nome in _FONTES_ROTULO:
+        try:
+            return ImageFont.truetype(nome, tamanho)
+        except OSError:
+            continue
+    return ImageFont.load_default()
+
+
+def _caixa_texto(desenho, texto: str, fonte) -> tuple[int, int, tuple[int, ...]]:
+    try:
+        bbox = desenho.textbbox((0, 0), texto, font=fonte)
+    except AttributeError:  # Pillow antigo
+        largura, altura = desenho.textsize(texto, font=fonte)
+        bbox = (0, 0, largura, altura)
+    return bbox[2] - bbox[0], bbox[3] - bbox[1], bbox
+
+
+def _quebrar_rotulo(desenho, texto: str, fonte, largura: int) -> list[str]:
+    """Distribui as palavras do rótulo em linhas que caibam na tarja."""
+    linhas: list[str] = []
+    atual = ""
+    for palavra in texto.split():
+        candidata = f"{atual} {palavra}".strip()
+        if atual and _caixa_texto(desenho, candidata, fonte)[0] > largura:
+            linhas.append(atual)
+            atual = palavra
+        else:
+            atual = candidata
+    if atual:
+        linhas.append(atual)
+    return linhas
+
+
+def _escrever_rotulo(
+    desenho: ImageDraw.ImageDraw,
+    caixa: tuple[int, int, int, int],
+    tipo: str,
+    margem: int,
+) -> None:
+    """Escreve o rótulo dentro da tarja, com altura mínima legível."""
+    esquerda, topo, direita, baixo = caixa
+    largura = direita - esquerda - 2 * ESPACO_ROTULO
+    if largura <= 0:
+        return
+
+    texto = _rotulo_de(tipo)
+    fonte = _fonte_rotulo(TAMANHO_ROTULO)
+    linhas = _quebrar_rotulo(desenho, texto, fonte, largura)
+    if any(_caixa_texto(desenho, linha, fonte)[0] > largura for linha in linhas):
+        return
+
+    # O espaçamento entre linhas evita que ascendentes e descendentes se toquem.
+    altura_linha = round(_caixa_texto(desenho, "Ag", fonte)[1] * 1.3)
+    altura_texto = altura_linha * len(linhas)
+    # A tarja cresce só o necessário para todas as linhas ficarem legíveis.
+    extra = max(0, (altura_texto + 2 * ESPACO_ROTULO - (baixo - topo)) // 2)
+    desenho.rectangle(
+        (
+            esquerda - margem,
+            topo - margem - extra,
+            direita + margem,
+            baixo + margem + extra,
+        ),
+        fill="black",
+    )
+    y = topo - extra + ESPACO_ROTULO
+    for linha in linhas:
+        largura_linha, _, bbox = _caixa_texto(desenho, linha, fonte)
+        x = esquerda + (largura - largura_linha) // 2 - bbox[0]
+        desenho.text((x, y - bbox[1]), linha, font=fonte, fill="white")
+        y += altura_linha
+
+
+def _cobrir_caixa(
+    desenho: ImageDraw.ImageDraw,
+    caixa: tuple[int, int, int, int],
+    modo: str,
+    margem: int,
+) -> None:
+    """Cobre a caixa; em 'mascarar', deixa o fim da última palavra visível."""
+    esquerda, topo, direita, baixo = caixa
+    if modo == "mascarar":
+        largura = direita - esquerda
+        visivel = round(largura * FRACAO_VISIVEL)
+        if 0 < visivel < largura:
+            desenho.rectangle(
+                (
+                    esquerda - margem,
+                    topo - margem,
+                    direita - visivel,
+                    baixo + margem,
+                ),
+                fill="black",
+            )
+            return
+    # Nível desconhecido também cai na remoção completa (fail-safe).
+    desenho.rectangle(
+        (
+            esquerda - margem,
+            topo - margem,
+            direita + margem,
+            baixo + margem,
+        ),
+        fill="black",
+    )
+
+
+def _cobrir_grupo(
+    desenho: ImageDraw.ImageDraw,
+    caixas: list[tuple[int, int, int, int]],
+    modo: str,
+    margem: int,
+    tipo: str = "",
+) -> None:
+    """Em 'mascarar', só a última caixa guarda a direita visível.
+
+    Na remoção completa, a maior caixa recebe o rótulo do tipo de dado.
+    """
+    if not caixas:
+        return
+    if modo == "mascarar":
+        final = max(caixas, key=lambda caixa: (caixa[1], caixa[0]))
+        for caixa in caixas:
+            _cobrir_caixa(
+                desenho,
+                caixa,
+                "mascarar" if caixa == final else "remover",
+                margem,
+            )
+        return
+    for caixa in caixas:
+        _cobrir_caixa(desenho, caixa, modo, margem)
+    maior = max(
+        caixas,
+        key=lambda caixa: (caixa[2] - caixa[0]) * (caixa[3] - caixa[1]),
+    )
+    _escrever_rotulo(desenho, maior, tipo, margem)
+
+
 def censurar_imagem(conteudo: bytes, texto: str, itens: list[dict]) -> bytes:
     """Censura a imagem só onde havia item selecionado pelo cliente."""
-    alvos, literais = _alvos_selecionados(texto, itens)
+    alvos, literais, modos, tipos = _alvos_selecionados(texto, itens)
     if not alvos:
         raise CensuraNaoVerificadaError(
             "Nenhum dado selecionado para censurar."
@@ -257,7 +458,7 @@ def censurar_imagem(conteudo: bytes, texto: str, itens: list[dict]) -> bytes:
         imagem = ImageOps.exif_transpose(aberta).convert("RGB")
         palavras = _palavras_ocr(imagem)
         desenho = ImageDraw.Draw(imagem)
-        for alternativas in alvos:
+        for numero, alternativas in enumerate(alvos):
             caixas = [
                 caixa
                 for alvo in alternativas
@@ -267,16 +468,61 @@ def censurar_imagem(conteudo: bytes, texto: str, itens: list[dict]) -> bytes:
                 raise CensuraNaoVerificadaError(
                     "Um dado confirmado não pôde ser localizado na imagem."
                 )
-            for esquerda, topo, direita, baixo in caixas:
-                desenho.rectangle(
-                    (esquerda - 3, topo - 3, direita + 3, baixo + 3),
-                    fill="black",
-                )
+            _cobrir_grupo(desenho, caixas, modos[numero], 3, tipos[numero])
         _verificar_raster(imagem, alvos, literais)
 
         saida = io.BytesIO()
         imagem.save(saida, format="PNG")
         return saida.getvalue()
+
+
+def _remover_chaves(dicionario, chaves: tuple[str, ...]) -> None:
+    for chave in chaves:
+        if chave in dicionario:
+            del dicionario[chave]
+
+
+def _limpar_pdf(saida: pikepdf.Pdf) -> None:
+    """Remove objetos que podem guardar dados fora do conteúdo visível.
+
+    Vale para o documento inteiro e para cada página copiada sem alvo:
+    metadata, XMP, anexos/nomes, anotações, formulários e ações automáticas.
+    Páginas rasterizadas já nascem vazias em `_inserir_raster`.
+    """
+    for chave in list(saida.docinfo.keys()):
+        del saida.docinfo[chave]
+    _remover_chaves(
+        saida.Root,
+        (
+            "/Names",         # anexos e JavaScript embutido
+            "/AcroForm",      # campos de formulário, inclusive ocultos
+            "/OpenAction",
+            "/AA",
+            "/Outlines",      # títulos de marcadores podem conter dados
+            "/Metadata",      # XMP
+            "/Dests",
+            "/JavaScript",
+        ),
+    )
+    for pagina in saida.pages:
+        _remover_chaves(
+            pagina.obj,
+            ("/Annots", "/AA", "/Metadata"),
+        )
+
+
+def limpar_pdf(conteudo: bytes) -> bytes:
+    """Cópia higienizada para quando nenhum item precisa ser censurado."""
+    with (
+        pikepdf.open(io.BytesIO(conteudo)) as origem,
+        pikepdf.new() as saida,
+    ):
+        for pagina in origem.pages:
+            saida.pages.append(pagina)
+        _limpar_pdf(saida)
+        buffer = io.BytesIO()
+        saida.save(buffer, compress_streams=True)
+        return buffer.getvalue()
 
 
 def _inserir_raster(saida: pikepdf.Pdf, imagem: Image.Image) -> None:
@@ -311,7 +557,7 @@ def censurar_pdf(conteudo: bytes, texto: str, itens: list[dict]) -> bytes:
     montada do zero com pikepdf e a verificação final cobre também o texto
     nativo das páginas copiadas, que o OCR não enxerga.
     """
-    alvos, literais = _alvos_selecionados(texto, itens)
+    alvos, literais, modos, tipos = _alvos_selecionados(texto, itens)
     if not alvos:
         raise CensuraNaoVerificadaError(
             "Nenhum dado selecionado para censurar."
@@ -352,17 +598,10 @@ def censurar_pdf(conteudo: bytes, texto: str, itens: list[dict]) -> bytes:
                 continue
 
             desenho = ImageDraw.Draw(imagem)
-            for caixas in caixas_alvos:
-                for esquerda, topo, direita, baixo in caixas:
-                    desenho.rectangle(
-                        (
-                            esquerda - MARGEM_PX,
-                            topo - MARGEM_PX,
-                            direita + MARGEM_PX,
-                            baixo + MARGEM_PX,
-                        ),
-                        fill="black",
-                    )
+            for numero, caixas in enumerate(caixas_alvos):
+                _cobrir_grupo(
+                    desenho, caixas, modos[numero], MARGEM_PX, tipos[numero]
+                )
             textos_verificacao.append(
                 pytesseract.image_to_string(
                     imagem,
@@ -383,6 +622,7 @@ def censurar_pdf(conteudo: bytes, texto: str, itens: list[dict]) -> bytes:
                 "A verificação final ainda encontrou dados sensíveis."
             )
 
+        _limpar_pdf(saida)
         buffer = io.BytesIO()
         saida.save(buffer, compress_streams=True)
         return buffer.getvalue()
