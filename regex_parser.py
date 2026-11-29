@@ -1,4 +1,6 @@
+import calendar
 import re
+from datetime import date
 
 PADRAO_EMAIL = re.compile(
     r"(?<![\w.+-])[A-Z0-9._%+-]+@[A-Z0-9.-]+\.[A-Z]{2,}(?![\w.-])",
@@ -18,8 +20,15 @@ PADRAO_EMAIL_RUIDOSO = re.compile(
     r"([A-Z0-9-]+(?:\.[A-Z0-9-]+)*\.[A-Z]{2,})(?![\w.-])",
     re.IGNORECASE,
 )
+# Aceita o formato canônico (123.456.789-09), os 11 dígitos colados (OCR que
+# perdeu a pontuação) e grupos separados por espaço, hífen ou ponto em
+# qualquer combinação ("123 456 789 09", "123-456-789-09"). Um separador só
+# por grupo: espaço duplo viraria coluna de tabela. O filtro real de falso
+# positivo é validar_cpf (11 dígitos + dígitos verificadores).
 PADRAO_CPF = re.compile(
-    r"(?<![0-9])(?:[0-9]{11}|[0-9]{3}\.[0-9]{3}\.[0-9]{3}-[0-9]{2})(?![0-9])"
+    r"(?<![0-9])(?:[0-9]{11}|"
+    r"[0-9]{3}[.\- \t][0-9]{3}[.\- \t][0-9]{3}[.\- \t][0-9]{2})"
+    r"(?![0-9])"
 )
 PADRAO_CNPJ = re.compile(
     r"(?<![A-Z0-9])(?:"
@@ -31,7 +40,57 @@ PADRAO_CNPJ = re.compile(
 PADRAO_RG = re.compile(
     r"(?im)\b(?:rg|registro[ \t]+geral|identidade|n[º°o.]?[ \t]*registro)\b"
     r"[ \t]*(?:n[º°o.]?[ \t]*)?[:#\-]?[ \t]*(?:\r?\n[ \t]*)?"
-    r"([A-Z0-9][A-Z0-9./\-]{4,19})(?![A-Z0-9])"
+    # O valor aceita espaço entre grupos ("91 214 125 4"). Sem o lookahead que
+    # exige um dígito em até 20 caracteres, o rótulo capturaria nomes inteiros
+    # ("identidade: Maria da Silva"), que antes paravam no primeiro espaço.
+    r"((?=[A-Z0-9./\- ]{0,19}\d)[A-Z0-9][A-Z0-9./\- ]{4,19})(?![A-Z0-9])"
+)
+# --- P2: telefone com DDD --------------------------------------------------
+# Duas entradas para o mesmo literal. Com rótulo ("Telefone: 11912345678") o
+# número pode vir colado; sem rótulo o formato precisa estar visível (DDD
+# entre parênteses, ou separado e com o número partido no meio), senão 11
+# dígitos casariam com um CPF. O +55 fica dentro do valor para a regex e o
+# Presidio enxergarem o mesmo literal. DDD sem zero: não existe DDD 10, 20...
+PADRAO_TELEFONE = re.compile(
+    r"(?<![0-9])(?:"
+    r"\b(?:telefone|celular|f[oô]ne|whatsapp|tel)\b[ \t.]*[:#=\-]?[ \t]*"
+    r"(?P<com_rotulo>(?:\+?55[ \t.-]*)?"
+    r"(?:\([ \t]*[1-9][1-9][ \t]*\)|[1-9][1-9])[ \t.-]*"
+    r"[0-9]{4,5}[ \t.-]*[0-9]{4})"
+    r"|"
+    r"(?P<sem_rotulo>(?:\+?55[ \t.-]*)?"
+    r"(?:\([ \t]*[1-9][1-9][ \t]*\)[ \t.-]*[9]?[0-9]{4}[ \t.-]?[0-9]{4}"
+    r"|[1-9][1-9][ \t.-]+[9]?[0-9]{4}[ \t.-]+[0-9]{4}))"
+    r")(?![0-9])",
+    re.IGNORECASE,
+)
+# Só com rótulo: data solta é a data de um documento/cadastro e viraria
+# fábrica de falso positivo. Ano com 4 dígitos — "12/03/85" é ambíguo.
+PADRAO_NASCIMENTO = re.compile(
+    r"\b(?:dt[.\t ]*)?(?:data[ \t]+)?(?:de[ \t]+)?"
+    r"(?:nasc(?:imento)?|dn)\b[ \t.]*[:#=\-]?[ \t]*(?:\r?\n[ \t]*)?"
+    r"(?P<data>[0-9]{1,2}[/-][0-9]{1,2}[/-][0-9]{4})",
+    re.IGNORECASE,
+)
+# --- P2: dados bancários (sempre com rótulo) -------------------------------
+# Agência e conta sozinhas têm formato fraco; o rótulo separa de protocolo
+# e versão. PIX cobre chave aleatória (UUID/EVP) e numérica — chave que é
+# CPF ou e-mail já é detectada pelos tipos existentes.
+PADRAO_AGENCIA = re.compile(
+    r"\bag[êe]ncia\b[ \t]*[:#=\-]?[ \t]*(?P<valor>[0-9]{3,5}(?:-[0-9])?)",
+    re.IGNORECASE,
+)
+PADRAO_CONTA = re.compile(
+    r"\b(?:conta(?:[ \t]+corrente)?|c[ /]?c)\b[ \t]*[:#=\-]?[ \t]*"
+    r"(?P<valor>[0-9]{4,12}(?:-[0-9])?)",
+    re.IGNORECASE,
+)
+PADRAO_PIX = re.compile(
+    r"\b(?:chave[ \t]+pix|pix)\b[ \t]*[:#=\-]?[ \t]*"
+    r"(?P<valor>"
+    r"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}"
+    r"|[A-Za-z0-9]{32}|[0-9]{10,13})",
+    re.IGNORECASE,
 )
 PADRAO_CARTAO = re.compile(
     r"(?<![0-9])(?<![0-9][ \t.\-/])"
@@ -140,6 +199,57 @@ def validar_luhn(numeros: str) -> bool:
         soma += digito
     return soma % 10 == 0
 
+
+def validar_telefone(valor: str) -> bool:
+    """DDD válido, 10-11 dígitos (12-13 com +55) e sem sequência repetida.
+
+    Com 11 dígitos o 3º é sempre 9 (celular). Nos de 10 o padrão real varia
+    (fixo 2-5, móvel antigo 6-9 e amostras sintéticas fora disso), então não
+    é cobrado aqui: a estrutura DDD + tamanho já carrega a precisão.
+    """
+    digitos = normalizar_digitos(valor)
+    if len(digitos) in (12, 13) and digitos.startswith("55"):
+        digitos = digitos[2:]
+    if len(digitos) not in (10, 11) or len(set(digitos)) == 1:
+        return False
+    return len(digitos) != 11 or digitos[2] == "9"
+
+
+def validar_data_nascimento(valor: str) -> bool:
+    """dd/mm/aaaa (ou com hífen) dentro do calendário, entre 1900 e hoje."""
+    encontrado = re.fullmatch(
+        r"([0-9]{1,2})[/-]([0-9]{1,2})[/-]([0-9]{4})", valor.strip()
+    )
+    if not encontrado:
+        return False
+    dia, mes, ano = (int(grupo) for grupo in encontrado.groups())
+    if not 1900 <= ano <= date.today().year or not 1 <= mes <= 12:
+        return False
+    return 1 <= dia <= calendar.monthrange(ano, mes)[1]
+
+
+def validar_agencia(valor: str) -> bool:
+    digitos = normalizar_digitos(valor)
+    return 3 <= len(digitos) <= 5 and len(set(digitos)) > 1
+
+
+def validar_conta(valor: str) -> bool:
+    digitos = normalizar_digitos(valor)
+    return 4 <= len(digitos) <= 12 and len(set(digitos)) > 1
+
+
+def validar_chave_pix(valor: str) -> bool:
+    chave = valor.strip()
+    if re.fullmatch(r"[0-9]{10,13}", chave):
+        return len(set(chave)) > 1
+    return bool(re.fullmatch(
+        r"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}"
+        r"|[A-Za-z0-9]{32}",
+        chave,
+        re.IGNORECASE,
+    ))
+
+
 def extrair_emails_provaveis(texto: str) -> list[dict]:
     """E-mails sem '@' legível. 'valor_ocr' é EXATAMENTE o que o OCR leu."""
     achados = []
@@ -159,7 +269,16 @@ def extrair_emails_provaveis(texto: str) -> list[dict]:
     return achados
 
 def extrair_rgs_rotulados(texto: str) -> list[str]:
-    candidatos = PADRAO_RG.findall(texto)
+    """RG com rótulo e no mínimo 4 dígitos.
+
+    O espaço no valor do padrão aceita "91 214 125 4", mas também pegaria
+    rótulos seguidos de texto ("identidade: 2 via"). RG real tem no mínimo
+    4 dígitos; "2 via" tem 1 e cai aqui.
+    """
+    candidatos = (
+        rg for rg in PADRAO_RG.findall(texto)
+        if sum(c.isdigit() for c in rg) >= 4
+    )
     return list(dict.fromkeys(candidatos))
 
 
@@ -217,6 +336,36 @@ def extrair_cartoes_validos(texto: str) -> list[str]:
     return list(dict.fromkeys(cartoes))
 
 
+def extrair_telefones(texto: str) -> list[str]:
+    achados = (
+        m.group("com_rotulo") or m.group("sem_rotulo")
+        for m in PADRAO_TELEFONE.finditer(texto)
+    )
+    return list(dict.fromkeys(v for v in achados if validar_telefone(v)))
+
+
+def extrair_datas_nascimento(texto: str) -> list[str]:
+    achados = (m.group("data") for m in PADRAO_NASCIMENTO.finditer(texto))
+    return list(dict.fromkeys(
+        v for v in achados if validar_data_nascimento(v)
+    ))
+
+
+def extrair_agencias(texto: str) -> list[str]:
+    achados = (m.group("valor") for m in PADRAO_AGENCIA.finditer(texto))
+    return list(dict.fromkeys(v for v in achados if validar_agencia(v)))
+
+
+def extrair_contas(texto: str) -> list[str]:
+    achados = (m.group("valor") for m in PADRAO_CONTA.finditer(texto))
+    return list(dict.fromkeys(v for v in achados if validar_conta(v)))
+
+
+def extrair_chaves_pix(texto: str) -> list[str]:
+    achados = (m.group("valor") for m in PADRAO_PIX.finditer(texto))
+    return list(dict.fromkeys(v for v in achados if validar_chave_pix(v)))
+
+
 def remover_colisoes(confirmados: set[tuple[str, str]]) -> set[tuple[str, str]]:
     """Um mesmo número não pode ser CNPJ e cartão ao mesmo tempo."""
     cnpjs = {valor for tipo, valor in confirmados if tipo == "CNPJ"}
@@ -235,4 +384,9 @@ def extrair_evidencias(texto: str):
         "cpfs_validos": extrair_cpfs_validos(texto),
         "cnpjs_validos": extrair_cnpjs_validos(texto),
         "rgs_rotulados": extrair_rgs_rotulados(texto),
+        "telefones": extrair_telefones(texto),
+        "datas_nascimento": extrair_datas_nascimento(texto),
+        "agencias_bancarias": extrair_agencias(texto),
+        "contas_bancarias": extrair_contas(texto),
+        "chaves_pix": extrair_chaves_pix(texto),
     }

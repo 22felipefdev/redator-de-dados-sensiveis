@@ -76,6 +76,8 @@ export interface RespostaApi {
     arquivo: string;
     posicoes: Posicoes | null;
     itens: ItemApi[];
+    // Booleano apenas: provedor, modelo e chave nunca saem da API.
+    ia_contexto_disponivel?: boolean;
 }
 
 export interface Resultado {
