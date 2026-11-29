@@ -13,6 +13,7 @@ interface FindingsPanelProps {
     nomeArquivo: string;
     tipo: TipoArquivo;
     modo: ModoDeteccao;
+    iaContextoDisponivel: boolean;
     dados: Dado[];
     selecionados: Set<string>;
     modoDesenho: boolean;
@@ -31,6 +32,7 @@ export function FindingsPanel({
     nomeArquivo,
     tipo,
     modo,
+    iaContextoDisponivel,
     dados,
     selecionados,
     modoDesenho,
@@ -49,25 +51,25 @@ export function FindingsPanel({
         grupos.set(dado.categoria, [...(grupos.get(dado.categoria) ?? []), dado]);
     }
 
-    const areas = dados
-        .filter((dado) => selecionados.has(dado.id))
-        .reduce((total, dado) => total + dado.caixas.length, 0);
+    // Com censura no servidor, cada item marcado é um dado a reconfirmar lá —
+    // não uma área de tarja desenhada no navegador.
+    const areas = dados.filter((dado) => selecionados.has(dado.id)).length;
     const todosMarcados = dados.length > 0 && dados.every((dado) => selecionados.has(dado.id));
     const sugestoesIa = dados.filter((dado) => dado.origem === 'contexto').length;
 
     const aviso =
         tipo === 'texto'
             ? 'Arquivo de texto: o original volta sem alterações. As referências LGPD ajudam na revisão manual.'
-            : modo === 'api'
-              ? tipo === 'imagem'
-                ? 'API: OCR com coordenadas e regex/Presidio decidem; a IA só sugere trechos desmarcados.'
-                : 'API: regex/Presidio decidem sobre o texto do PDF; a IA só sugere trechos desmarcados.'
-              : 'API indisponível: detecção local por padrões (CPF, e-mail, telefone…).';
+            : modo !== 'api'
+              ? 'API indisponível: a censura no servidor não pode ser executada. Nenhum arquivo alterado será gerado.'
+              : !iaContextoDisponivel
+                ? 'API: regex/Presidio decidem e censuram no servidor. Sugestões contextuais indisponíveis nesta instalação.'
+                : 'API: regex/Presidio decidem e censuram no servidor; a IA só sugere trechos desmarcados.';
 
     const rotuloGerar =
         tipo === 'texto'
             ? 'Baixar arquivo original'
-            : `Gerar ${tipo === 'pdf' ? 'PDF' : 'imagem'} censurad${tipo === 'pdf' ? 'o' : 'a'}${areas ? ` · ${areas} ${areas === 1 ? 'área' : 'áreas'}` : ''}`;
+            : `Censurar ${tipo === 'pdf' ? 'PDF' : 'imagem'} no servidor${areas ? ` · ${areas} ${areas === 1 ? 'item' : 'itens'}` : ''}`;
 
     return h(
         'aside',
@@ -301,11 +303,11 @@ export function FindingsPanel({
                 {
                     size: 'lg',
                     className: 'h-11 w-full text-base',
-                    disabled: (tipo === 'texto' ? false : areas === 0) || gerando,
+                    disabled: (tipo === 'texto' ? false : areas === 0 || modo !== 'api') || gerando,
                     onClick: onGerar,
                 },
                 gerando ? h(Loader2, { className: 'animate-spin', 'aria-hidden': 'true' }) : null,
-                gerando ? 'Aplicando tarjas…' : rotuloGerar,
+                gerando ? 'Censurando no servidor…' : rotuloGerar,
             ),
         ),
     );

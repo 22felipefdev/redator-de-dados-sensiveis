@@ -110,6 +110,59 @@ reconhecedor_oficio = PatternRecognizer(
 )
 analisador.registry.add_recognizer(reconhecedor_oficio)
 
+# --- P2: os mesmos padrões do regex_parser, para a detecção exigir os dois
+# lados. Cada entidade reutiliza o PADRAO_* literal para regex e Presidio
+# nunca divergirem.
+reconhecedor_telefone = PatternRecognizer(
+    supported_entity="BR_TELEFONE",
+    supported_language="pt",
+    patterns=[
+        Pattern(name="telefone", regex=PADRAO_TELEFONE.pattern, score=0.5),
+    ],
+    context=["telefone", "celular", "fone", "whatsapp", "tel"],
+)
+analisador.registry.add_recognizer(reconhecedor_telefone)
+
+reconhecedor_nascimento = PatternRecognizer(
+    supported_entity="BR_NASCIMENTO",
+    supported_language="pt",
+    patterns=[
+        Pattern(name="nascimento", regex=PADRAO_NASCIMENTO.pattern, score=0.5),
+    ],
+    context=["nascimento", "nasc", "dn", "data"],
+)
+analisador.registry.add_recognizer(reconhecedor_nascimento)
+
+reconhecedor_agencia = PatternRecognizer(
+    supported_entity="BR_AGENCIA",
+    supported_language="pt",
+    patterns=[
+        Pattern(name="agencia", regex=PADRAO_AGENCIA.pattern, score=0.5),
+    ],
+    context=["agencia", "agência", "banco", "correntista"],
+)
+analisador.registry.add_recognizer(reconhecedor_agencia)
+
+reconhecedor_conta = PatternRecognizer(
+    supported_entity="BR_CONTA",
+    supported_language="pt",
+    patterns=[
+        Pattern(name="conta", regex=PADRAO_CONTA.pattern, score=0.5),
+    ],
+    context=["conta", "corrente", "c/c", "banco"],
+)
+analisador.registry.add_recognizer(reconhecedor_conta)
+
+reconhecedor_pix = PatternRecognizer(
+    supported_entity="BR_PIX",
+    supported_language="pt",
+    patterns=[
+        Pattern(name="pix", regex=PADRAO_PIX.pattern, score=0.5),
+    ],
+    context=["pix", "chave", "pagamento", "transferencia", "transferência"],
+)
+analisador.registry.add_recognizer(reconhecedor_pix)
+
 
 # Rótulos de telefone na mesma linha: um número com DDD também pode passar no
 # Luhn quando tem 13 dígitos, então a validação matemática sozinha não basta.
@@ -130,6 +183,11 @@ def analisar_texto(texto: str):
             "BR_RG",
             "BR_CARTAO",
             "BR_NUMERO_OFICIO",
+            "BR_TELEFONE",
+            "BR_NASCIMENTO",
+            "BR_AGENCIA",
+            "BR_CONTA",
+            "BR_PIX",
         ],
     )
     resultados_validos = []
@@ -148,6 +206,30 @@ def analisar_texto(texto: str):
             if ROTULO_TELEFONE.search(texto[inicio_linha:resultado.start]):
                 continue
             if not validar_luhn(trecho):
+                continue
+
+        if resultado.entity_type == "BR_TELEFONE":
+            if not validar_telefone(trecho):
+                continue
+
+        if resultado.entity_type == "BR_NASCIMENTO":
+            correspondencia = PADRAO_NASCIMENTO.search(trecho)
+            if not (
+                correspondencia
+                and validar_data_nascimento(correspondencia.group("data"))
+            ):
+                continue
+
+        if resultado.entity_type in ("BR_AGENCIA", "BR_CONTA", "BR_PIX"):
+            padrao, validar = {
+                "BR_AGENCIA": (PADRAO_AGENCIA, validar_agencia),
+                "BR_CONTA": (PADRAO_CONTA, validar_conta),
+                "BR_PIX": (PADRAO_PIX, validar_chave_pix),
+            }[resultado.entity_type]
+            correspondencia = padrao.search(trecho)
+            if not (
+                correspondencia and validar(correspondencia.group("valor"))
+            ):
                 continue
 
         resultados_validos.append(resultado)

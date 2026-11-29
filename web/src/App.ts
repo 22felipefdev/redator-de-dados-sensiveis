@@ -5,13 +5,11 @@ import { DocumentViewer } from './components/redactor/document-viewer';
 import { FindingsPanel } from './components/redactor/findings-panel';
 import { ResultPanel } from './components/redactor/result-panel';
 import { UploadZone } from './components/redactor/upload-zone';
-import { analisarNaApi } from './lib/redactor/api';
+import { analisarNaApi, censurarNaApi } from './lib/redactor/api';
 import { detectarComApi, detectarLocalmente, indexarPagina, itensParaTexto } from './lib/redactor/detection';
 import {
     TAMANHO_MAXIMO,
     carregarImagem,
-    gerarImagemCensurada,
-    gerarPdfCensurado,
     liberarPaginas,
     renderizarPdf,
     tipoDoArquivo,
@@ -28,6 +26,8 @@ export default function App() {
     const [dados, setDados] = useState<Dado[]>([]);
     const [selecionados, setSelecionados] = useState<Set<string>>(new Set());
     const [modo, setModo] = useState<ModoDeteccao>('api');
+    // Só um booleano: o front nunca aprende provedor, modelo ou chave.
+    const [iaContextoDisponivel, setIaContextoDisponivel] = useState(false);
     const [progresso, setProgresso] = useState('');
     const [detalhe, setDetalhe] = useState('');
     const [erro, setErro] = useState<string | null>(null);
@@ -55,6 +55,7 @@ export default function App() {
         setArquivo(null);
         setDados([]);
         setSelecionados(new Set());
+        setIaContextoDisponivel(false);
         setModoDesenho(false);
         setDestacado(null);
         setErro(null);
@@ -137,6 +138,7 @@ export default function App() {
                         tipoDetectado === 'texto'
                             ? itensParaTexto(resposta.itens)
                             : detectarComApi(resposta.itens, indices);
+                    setIaContextoDisponivel(resposta.ia_contexto_disponivel ?? false);
                     setModo('api');
                 } else if (tipoDetectado === 'texto') {
                     // Sem API não há texto lido no navegador para detectar padrões.
@@ -218,11 +220,14 @@ export default function App() {
     const gerar = useCallback(async () => {
         if (!arquivo) return;
         const escolhidos = dados.filter((dado) => selecionados.has(dado.id));
-        const caixas = escolhidos.flatMap((dado) => dado.caixas);
-        // Texto não recebe tarja: a contagem e as referências cobrem todos os
-        // itens sinalizados, inclusive as sugestões desmarcadas da IA.
+        // Texto não é censurável no servidor: a contagem e as referências cobrem
+        // todos os itens sinalizados, inclusive as sugestões desmarcadas da IA.
         const considerados = tipo === 'texto' ? dados : escolhidos;
-        if (tipo !== 'texto' && !caixas.length) return;
+        if (tipo !== 'texto' && !escolhidos.length) return;
+        if (tipo !== 'texto' && modo !== 'api') {
+            setErro('API indisponível: não é possível censurar o arquivo. Tente novamente quando o servidor voltar.');
+            return;
+        }
 
         setGerando(true);
         setErro(null);
@@ -247,38 +252,47 @@ export default function App() {
             ];
 
             if (tipo === 'texto') {
-                // Ainda não há regra de censura para texto: devolve o original.
+                // O servidor só censura PDF e imagem: o texto volta original.
                 blob = arquivo;
                 nome = arquivo.name;
                 previa = [];
-            } else if (tipo === 'pdf') {
-                const bytes = await gerarPdfCensurado(paginas, caixas);
-                blob = new Blob([new Uint8Array(bytes)], { type: 'application/pdf' });
-                nome = `${base}_censurado.pdf`;
-                const { paginas: renderizadas } = await renderizarPdf(bytes, 1.5);
-                previa = renderizadas.map(({ url, largura, altura, canvas }) => {
-                    canvas.width = 0;
-                    canvas.height = 0;
-                    return { url, largura, altura };
-                });
             } else {
-                const imagem = await gerarImagemCensurada(paginas[0], caixas, arquivo.name);
-                blob = imagem.blob;
-                nome = `${base}_censurado.${imagem.extensao}`;
-                previa = [
-                    {
-                        url: URL.createObjectURL(blob),
-                        largura: paginas[0].largura,
-                        altura: paginas[0].altura,
-                    },
-                ];
+                // Quem escolhe é o cliente; o servidor reconfirma cada valor no
+                // próprio arquivo e devolve o arquivo sem o dado. Sem fallback:
+                // se falhar, nenhum arquivo é baixado.
+                const itens = escolhidos.map((dado) => ({
+                    dado: dado.valor,
+                    tipo: dado.categoria,
+                }));
+                blob = await censurarNaApi(arquivo, itens);
+
+                if (tipo === 'pdf') {
+                    nome = `${base}_censurado.pdf`;
+                    const bytes = new Uint8Array(await blob.arrayBuffer());
+                    const { paginas: renderizadas } = await renderizarPdf(bytes, 1.5);
+                    previa = renderizadas.map(({ url, largura, altura, canvas }) => {
+                        canvas.width = 0;
+                        canvas.height = 0;
+                        return { url, largura, altura };
+                    });
+                } else {
+                    // O servidor devolve PNG mesmo quando a entrada é JPG/WEBP.
+                    nome = `${base}_censurado.png`;
+                    previa = [
+                        {
+                            url: URL.createObjectURL(blob),
+                            largura: paginas[0].largura,
+                            altura: paginas[0].altura,
+                        },
+                    ];
+                }
             }
 
             setResultado({
                 url: URL.createObjectURL(blob),
                 nome,
                 tamanho: blob.size,
-                areas: tipo === 'texto' ? dados.length : caixas.length,
+                areas: tipo === 'texto' ? dados.length : escolhidos.length,
                 paginas: previa,
                 referencias,
                 texto: tipo === 'texto',
@@ -286,11 +300,11 @@ export default function App() {
             setEtapa('resultado');
         } catch (falha) {
             console.error(falha);
-            setErro('Não foi possível gerar o arquivo censurado. Tente novamente.');
+            setErro(falha instanceof Error ? falha.message : 'Não foi possível censurar o arquivo. Tente novamente.');
         } finally {
             setGerando(false);
         }
-    }, [arquivo, dados, selecionados, tipo, paginas, descartarResultado]);
+    }, [arquivo, dados, selecionados, tipo, modo, paginas, descartarResultado]);
 
     const voltarParaRevisao = useCallback(() => {
         descartarResultado();
@@ -358,6 +372,7 @@ export default function App() {
                       nomeArquivo: arquivo.name,
                       tipo,
                       modo,
+                      iaContextoDisponivel,
                       dados,
                       selecionados,
                       modoDesenho,

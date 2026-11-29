@@ -1,5 +1,6 @@
 """API HTTP do scanner. O OCR/Presidio continuam exatamente os mesmos."""
 import hashlib
+import json
 import logging
 import os
 import tempfile
@@ -8,11 +9,17 @@ import time
 from collections import OrderedDict
 from pathlib import Path
 
-from fastapi import FastAPI, File, HTTPException, UploadFile
+from fastapi import FastAPI, File, Form, HTTPException, UploadFile
 from fastapi.middleware.cors import CORSMiddleware
+from fastapi.responses import StreamingResponse
 from pydantic import BaseModel, Field
 
 from conhecimento_lgpd import referencias
+from censura import (
+    CensuraNaoVerificadaError,
+    censurar_imagem,
+    censurar_pdf,
+)
 from detector import identificar_dados_sensiveis
 from ocr import EXTENSOES_IMAGEM, EXTENSOES_TEXTO, extrair_texto
 from ocr_posicoes import analisar_imagem
@@ -139,6 +146,8 @@ class AnaliseResponse(BaseModel):
     arquivo: str
     posicoes: PosicoesResponse | None = None
     itens: list[ItemResponse]
+    # P3: o front avisa "sugestões indisponíveis" sem perguntar nada de IA.
+    ia_contexto_disponivel: bool = False
 
 
 def _chave_cache(conteudo: bytes) -> str:
@@ -169,6 +178,18 @@ def _itens_contexto(texto: str) -> list[dict]:
             }
         )
     return itens
+
+
+def _ia_disponivel() -> bool:
+    """Sugestões de IA ligadas e com chave: só isso o cliente fica sabendo.
+
+    Nunca sai provedor, modelo nem chave — apenas se há sugestões a esperar.
+    """
+    if not IA_CONTEXTO:
+        return False
+    from ia_contexto import chave_api  # import tardio, como em _itens_contexto
+
+    return bool(chave_api())
 
 
 def assinatura_valida(conteudo: bytes, extensao: str) -> bool:
@@ -307,4 +328,103 @@ def analisar(arquivo: UploadFile = File(...)):
         "arquivo": nome,
         "posicoes": posicoes,
         "itens": itens,
+        "ia_contexto_disponivel": _ia_disponivel(),
     }
+
+
+def _itens_selecionados(campo: str | None) -> list[dict]:
+    """Lê e valida a escolha do cliente: o que ele marcou para censurar.
+
+    O servidor não aceita nada além de (dado, tipo); a confirmação de que
+    aquele valor é sensível é refeita aqui, no próprio arquivo enviado.
+    """
+    if campo is None:
+        raise HTTPException(
+            400, "Envie os itens selecionados no campo 'itens'."
+        )
+    try:
+        bruto = json.loads(campo)
+    except ValueError:
+        raise HTTPException(
+            400, "O campo 'itens' precisa ser uma lista JSON."
+        ) from None
+    if not isinstance(bruto, list) or not bruto:
+        raise HTTPException(400, "Selecione ao menos um dado para censurar.")
+
+    selecionados = []
+    for item in bruto:
+        dado = item.get("dado") if isinstance(item, dict) else None
+        tipo = item.get("tipo", "") if isinstance(item, dict) else None
+        if not isinstance(dado, str) or not dado.strip():
+            raise HTTPException(
+                400, "Cada item de 'itens' precisa ter um 'dado' não vazio."
+            )
+        if not isinstance(tipo, str):
+            raise HTTPException(
+                400, "O 'tipo' de cada item precisa ser texto."
+            )
+        selecionados.append({"dado": dado, "tipo": tipo})
+    return selecionados
+
+
+@app.post("/api/censurar")
+def censurar(arquivo: UploadFile = File(...), itens: str | None = Form(None)):
+    """Censura PDF e imagem só nos itens que o cliente selecionou.
+
+    A escolha vem no campo `itens` (lista JSON de {dado, tipo}); cada item
+    é reconfirmado contra o próprio arquivo antes de qualquer alteração.
+    """
+    nome = Path(arquivo.filename or "").name
+    extensao = Path(nome).suffix.lower()
+    if extensao not in EXTENSOES_IMAGEM | {".pdf"}:
+        raise HTTPException(400, MENSAGEM_INVALIDO)
+    selecionados = _itens_selecionados(itens)
+
+    tamanho = arquivo.headers.get("content-length")
+    if tamanho and tamanho.isdigit() and int(tamanho) > TAMANHO_MAXIMO:
+        raise HTTPException(413, "Arquivo maior que o limite de 20 MB.")
+
+    conteudo = arquivo.file.read(TAMANHO_MAXIMO + 1)
+    if len(conteudo) > TAMANHO_MAXIMO:
+        raise HTTPException(413, "Arquivo maior que o limite de 20 MB.")
+    if not conteudo or not assinatura_valida(conteudo, extensao):
+        raise HTTPException(400, MENSAGEM_INVALIDO)
+
+    if not _limite_ocr.acquire(timeout=FILA_ESPERA):
+        raise HTTPException(
+            503,
+            "Servidor ocupado. Tente novamente em instantes.",
+            headers={"Retry-After": str(max(1, int(FILA_ESPERA)))},
+        )
+    try:
+        with tempfile.TemporaryDirectory() as temporario:
+            caminho = Path(temporario) / f"entrada{extensao}"
+            caminho.write_bytes(conteudo)
+            if extensao in EXTENSOES_IMAGEM:
+                leitura = analisar_imagem(caminho)
+                texto = leitura["texto"]
+                censurado = censurar_imagem(conteudo, texto, selecionados)
+                tipo_mime = "image/png"
+                nome_saida = f"{Path(nome).stem}_censurado.png"
+            else:
+                texto = extrair_texto(caminho)
+                censurado = censurar_pdf(conteudo, texto, selecionados)
+                tipo_mime = "application/pdf"
+                nome_saida = f"{Path(nome).stem}_censurado.pdf"
+    except CensuraNaoVerificadaError:
+        raise HTTPException(
+            422,
+            "Não foi possível localizar com segurança todos os dados identificados; "
+            "o arquivo não foi alterado.",
+        ) from None
+    except Exception:
+        logger.exception("Falha ao censurar extensão %s", extensao)
+        raise HTTPException(500, "Não foi possível censurar o arquivo.") from None
+    finally:
+        _limite_ocr.release()
+
+    return StreamingResponse(
+        iter([censurado]),
+        media_type=tipo_mime,
+        headers={"Content-Disposition": f'attachment; filename="{nome_saida}"'},
+    )

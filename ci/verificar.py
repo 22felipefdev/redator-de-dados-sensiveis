@@ -70,6 +70,7 @@ def python_padrao():
 def verificar_python(python, container=None):
     arquivos = [
         "api.py",
+        "censura.py",
         "detector.py",
         "ocr.py",
         "ocr_posicoes.py",

@@ -34,6 +34,11 @@ const TIPOS_NUMERICOS = new Set([
     'Telefone',
     'CEP',
     'Número de ofício',
+    // P2: a assinatura de dígitos só localiza valores já confirmados pela API.
+    'Agência bancária',
+    'Conta bancária',
+    'Chave PIX',
+    'Data de nascimento',
 ]);
 
 function digitoDe(caractere: string): string | undefined {
