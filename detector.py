@@ -4,13 +4,18 @@ from regex_parser import *
 
 
 # Tipos fixos: a classificação não depende mais de modelo externo. A ordem
-# também define a ordem de apresentação no relatório.
+# também define a ordem de apresentação no relatório (agrupada por risco).
 TIPOS_E_RISCOS = (
     ("cpfs_validos", "CPF", "alto"),
     ("cnpjs_validos", "CNPJ", "alto"),
     ("cartoes_credito_validados", "Cartão de crédito", "alto"),
     ("rgs_rotulados", "RG", "alto"),
+    ("agencias_bancarias", "Agência bancária", "alto"),
+    ("contas_bancarias", "Conta bancária", "alto"),
+    ("chaves_pix", "Chave PIX", "alto"),
     ("emails", "E-mail", "medio"),
+    ("telefones", "Telefone", "medio"),
+    ("datas_nascimento", "Data de nascimento", "medio"),
     ("numeros_de_oficio", "Número de ofício", "baixo"),
 )
 
@@ -42,6 +47,11 @@ def cruzar_evidencias(texto, evidencias_regex, resultados_presidio):
             "numeros_de_oficio",
             lambda v: v.strip().casefold(),
         ),
+        "BR_TELEFONE": ("telefones", normalizar_digitos),
+        "BR_NASCIMENTO": ("datas_nascimento", normalizar_digitos),
+        "BR_AGENCIA": ("agencias_bancarias", normalizar_digitos),
+        "BR_CONTA": ("contas_bancarias", normalizar_digitos),
+        "BR_PIX": ("chaves_pix", normalizar_digitos),
     }
     encontrados_presidio = {}
     for resultado in resultados_presidio:
@@ -90,6 +100,16 @@ def cruzar_evidencias(texto, evidencias_regex, resultados_presidio):
     confirmadas["cartoes_credito_validados"] = [
         valor for valor in confirmadas.get("cartoes_credito_validados", [])
         if normalizar_digitos(valor) not in cnpjs
+    ]
+    # Telefone colado e chave PIX numérica podem ser o mesmo CPF; o CPF
+    # prevalece, como no RG — o dado continua censurado, só muda o rótulo.
+    confirmadas["telefones"] = [
+        valor for valor in confirmadas.get("telefones", [])
+        if normalizar_digitos(valor) not in cpfs
+    ]
+    confirmadas["chaves_pix"] = [
+        valor for valor in confirmadas.get("chaves_pix", [])
+        if normalizar_digitos(valor) not in cpfs
     ]
     # E-mails reparados não têm '@' no OCR: não dependem do Presidio.
     confirmadas["emails_reparados"] = [

@@ -1,11 +1,14 @@
 """Testes da API. Execute: docker compose exec api python -m unittest -v test_api"""
 import io
+import json
 import os
 import time
 import unittest
+import zlib
 from unittest.mock import patch
 
-import fitz
+import pdfplumber
+import pikepdf
 import pytesseract
 from fastapi.testclient import TestClient
 from PIL import Image, ImageDraw, ImageFont
@@ -35,6 +38,83 @@ def imagem_com_cpf() -> bytes:
     return buffer.getvalue()
 
 
+def pdf_texto(*paginas: str) -> bytes:
+    """Monta um PDF mínimo com uma página de texto por valor, sem dependência."""
+    objetos = {
+        1: b"<< /Type /Catalog /Pages 2 0 R >>",
+        3: b"<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica"
+           b" /Encoding /WinAnsiEncoding >>",
+    }
+    filhos = []
+    for numero, texto in enumerate(paginas):
+        pagina = 4 + 2 * numero
+        conteudo = pagina + 1
+        filhos.append(f"{pagina} 0 R")
+        objetos[pagina] = (
+            f"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 300 200] "
+            f"/Contents {conteudo} 0 R "
+            f"/Resources << /Font << /F1 3 0 R >> >> >>"
+        ).encode()
+        # String de PDF é WinAnsi (latin-1): em UTF-8 o "ê" de "Agência"
+        # vira dois glifos errados e o Tesseract lê lixo no lugar da palavra.
+        fluxo = f"BT /F1 12 Tf 30 100 Td ({texto}) Tj ET".encode("latin-1")
+        objetos[conteudo] = (
+            b"<< /Length "
+            + str(len(fluxo)).encode()
+            + b" >>\nstream\n"
+            + fluxo
+            + b"\nendstream"
+        )
+    objetos[2] = (
+        f"<< /Type /Pages /Kids [{' '.join(filhos)}] /Count {len(paginas)} >>"
+    ).encode()
+
+    arquivo = io.BytesIO()
+    arquivo.write(b"%PDF-1.4\n")
+    deslocamentos = {}
+    for numero in sorted(objetos):
+        deslocamentos[numero] = arquivo.tell()
+        arquivo.write(f"{numero} 0 obj\n".encode() + objetos[numero] + b"\nendobj\n")
+    inicio_xref = arquivo.tell()
+    total = max(objetos) + 1
+    arquivo.write(f"xref\n0 {total}\n".encode())
+    arquivo.write(b"0000000000 65535 f \n")
+    for numero in range(1, total):
+        arquivo.write(f"{deslocamentos[numero]:010d} 00000 n \n".encode())
+    arquivo.write(
+        f"trailer\n<< /Size {total} /Root 1 0 R >>\n"
+        f"startxref\n{inicio_xref}\n%%EOF".encode()
+    )
+    return arquivo.getvalue()
+
+
+def pdf_imagem(imagem: Image.Image, largura: float, altura: float) -> bytes:
+    """Monta um PDF digitalizado com a imagem preenchendo a página, sem perda.
+
+    O fator de escala entre as amostras e o render a 300 DPI decide como o
+    Tesseract lê os dígitos; a combinação usada nos testes (canvas 900x216
+    em página 500x120) é a que produz leitura limpa e estável.
+    """
+    with pikepdf.new() as documento:
+        stream = documento.make_stream(zlib.compress(imagem.tobytes()))
+        stream.Filter = pikepdf.Name.FlateDecode
+        stream.Type = pikepdf.Name.XObject
+        stream.Subtype = pikepdf.Name.Image
+        stream.Width, stream.Height = imagem.size
+        stream.ColorSpace = pikepdf.Name.DeviceRGB
+        stream.BitsPerComponent = 8
+        pagina = documento.add_blank_page(page_size=(largura, altura))
+        pagina.obj.Resources = pikepdf.Dictionary(
+            XObject=pikepdf.Dictionary(Im0=stream)
+        )
+        pagina.obj.Contents = documento.make_stream(
+            f"q {largura} 0 0 {altura} 0 0 cm /Im0 Do Q".encode("ascii")
+        )
+        buffer = io.BytesIO()
+        documento.save(buffer, compress_streams=True)
+    return buffer.getvalue()
+
+
 class TesteDetector(unittest.TestCase):
     def test_cpf_valido_nao_e_repetido_como_rg(self):
         texto = "CPF: 678.085.841-26\nRG: 678.085.841-26"
@@ -54,6 +134,167 @@ class TesteDetector(unittest.TestCase):
             ("RG", "91.214.125-4"),
             [(item.tipo, item.dado) for item in relatorio.itens],
         )
+
+    def test_cpf_com_espaco_ou_hifen_no_meio_e_detectado(self):
+        # OCR de tabela costuma perder a pontuação e separar os grupos por
+        # espaço; o dado continua sendo o mesmo CPF.
+        for texto, esperado in (
+            ("CPF: 678 085 841 26", "678 085 841 26"),
+            ("CPF: 678-085-841-26", "678-085-841-26"),
+        ):
+            with self.subTest(texto=texto):
+                relatorio = api.identificar_dados_sensiveis(
+                    texto, api.extrair_evidencias(texto), api.analisar_texto(texto)
+                )
+                self.assertIn(
+                    ("CPF", esperado),
+                    [(item.tipo, item.dado) for item in relatorio.itens],
+                )
+
+    def test_rg_com_espaco_no_meio_e_detectado(self):
+        texto = "RG: 91 214 125 4"
+        relatorio = api.identificar_dados_sensiveis(
+            texto, api.extrair_evidencias(texto), api.analisar_texto(texto)
+        )
+        self.assertIn(
+            ("RG", "91 214 125 4"),
+            [(item.tipo, item.dado) for item in relatorio.itens],
+        )
+
+    def test_rotulo_rg_seguido_de_texto_sem_digitos_nao_e_achado(self):
+        # "identidade: 2 via" tinha dígito suficiente para o lookahead do
+        # padrão com espaço; a trava de 4 dígitos corta o falso positivo.
+        texto = "identidade: 2 via"
+        relatorio = api.identificar_dados_sensiveis(
+            texto, api.extrair_evidencias(texto), api.analisar_texto(texto)
+        )
+        self.assertNotIn(
+            "RG", [item.tipo for item in relatorio.itens]
+        )
+
+    def test_telefone_com_ddd_e_detectado(self):
+        casos = (
+            ("Telefone: 83 6483-5030", "83 6483-5030"),
+            ("Telefone: +55 94 0391-1718", "+55 94 0391-1718"),
+            ("celular: 11912345678", "11912345678"),
+            ("Fone: (11) 91234-5678", "(11) 91234-5678"),
+        )
+        for texto, esperado in casos:
+            with self.subTest(texto=texto):
+                relatorio = api.identificar_dados_sensiveis(
+                    texto, api.extrair_evidencias(texto),
+                    api.analisar_texto(texto),
+                )
+                self.assertIn(
+                    ("Telefone", esperado),
+                    [(item.tipo, item.dado) for item in relatorio.itens],
+                )
+
+    def test_telefone_ambiguo_sem_rotulo_nao_e_detectado(self):
+        casos = (
+            "11912345678",           # colado sem rótulo: o dado é um CPF
+            "4539 1488 0343 6467",   # cartão de crédito
+            "12-03-1985",            # data com hífen
+            "1234-5678",             # protocolo sem DDD
+            "10 1234-5678",          # DDD com zero não existe
+        )
+        for caso in casos:
+            with self.subTest(caso=caso):
+                relatorio = api.identificar_dados_sensiveis(
+                    caso, api.extrair_evidencias(caso),
+                    api.analisar_texto(caso),
+                )
+                self.assertNotIn(
+                    "Telefone", [item.tipo for item in relatorio.itens]
+                )
+
+    def test_data_de_nascimento_exige_rotulo_e_data_valida(self):
+        positivos = (
+            ("Data de nascimento: 12/03/1985", "12/03/1985"),
+            ("Nasc.: 12-03-1985", "12-03-1985"),
+            ("DN 12/03/1985", "12/03/1985"),
+        )
+        for texto, esperado in positivos:
+            with self.subTest(texto=texto):
+                relatorio = api.identificar_dados_sensiveis(
+                    texto, api.extrair_evidencias(texto),
+                    api.analisar_texto(texto),
+                )
+                self.assertIn(
+                    ("Data de nascimento", esperado),
+                    [(item.tipo, item.dado) for item in relatorio.itens],
+                )
+
+        negativos = (
+            "12/03/1985",             # sem rótulo: é data de documento
+            "Nascimento: 32/13/2024", # fora do calendário
+            "Nascimento: 12/03/85",   # ano de 2 dígitos é ambíguo
+            "Emissão: 12/03/1985",    # rótulo de outro campo
+        )
+        for caso in negativos:
+            with self.subTest(caso=caso):
+                relatorio = api.identificar_dados_sensiveis(
+                    caso, api.extrair_evidencias(caso),
+                    api.analisar_texto(caso),
+                )
+                self.assertNotIn(
+                    "Data de nascimento",
+                    [item.tipo for item in relatorio.itens],
+                )
+
+    def test_dados_bancarios_exigem_rotulo(self):
+        positivos = (
+            ("Agência: 1234-5", ("Agência bancária", "1234-5")),
+            ("Conta corrente: 67890-1", ("Conta bancária", "67890-1")),
+            ("C/C 67890-1", ("Conta bancária", "67890-1")),
+            (
+                "chave pix: 123e4567-e89b-12d3-a456-426614174000",
+                ("Chave PIX", "123e4567-e89b-12d3-a456-426614174000"),
+            ),
+            ("PIX: 5511987654321", ("Chave PIX", "5511987654321")),
+        )
+        for texto, esperado in positivos:
+            with self.subTest(texto=texto):
+                relatorio = api.identificar_dados_sensiveis(
+                    texto, api.extrair_evidencias(texto),
+                    api.analisar_texto(texto),
+                )
+                self.assertIn(
+                    esperado,
+                    [(item.tipo, item.dado) for item in relatorio.itens],
+                )
+
+        negativos = (
+            "1234-5",        # agência sem rótulo
+            "67890-1",       # conta sem rótulo
+            "Conta: 5 itens",
+            "Agência: 12",   # curta demais
+            "pix: abc",      # não é chave
+        )
+        for caso in negativos:
+            with self.subTest(caso=caso):
+                relatorio = api.identificar_dados_sensiveis(
+                    caso, api.extrair_evidencias(caso),
+                    api.analisar_texto(caso),
+                )
+                self.assertFalse(
+                    [item for item in relatorio.itens
+                     if item.tipo in ("Agência bancária", "Conta bancária",
+                                      "Chave PIX")],
+                    f"não deveria detectar dado bancário em {caso!r}",
+                )
+
+    def test_cpf_prevalece_sobre_telefone_e_pix_colados(self):
+        # "12900000181" é CPF válido E passa em validar_telefone (3º dígito
+        # 9): sem a regra de colisão o mesmo literal apareceria 3 vezes.
+        texto = "CPF: 12900000181\nTelefone: 12900000181\npix: 12900000181"
+        relatorio = api.identificar_dados_sensiveis(
+            texto, api.extrair_evidencias(texto), api.analisar_texto(texto)
+        )
+        tipos = [item.tipo for item in relatorio.itens]
+        self.assertIn("CPF", tipos)
+        self.assertNotIn("Telefone", tipos)
+        self.assertNotIn("Chave PIX", tipos)
 
 
 class TesteSaude(unittest.TestCase):
@@ -224,6 +465,39 @@ class TesteAnalise(unittest.TestCase):
             all(item["origem"] == "deteccao" for item in resposta.json()["itens"])
         )
 
+    def test_aviso_de_ia_indisponivel(self):
+        resposta = cliente.post(
+            "/api/analisar",
+            files={
+                "arquivo": (
+                    "sem_ia.txt",
+                    b"Paciente relatou diagnostico.\n",
+                    "text/plain",
+                )
+            },
+        )
+        self.assertEqual(resposta.status_code, 200)
+        self.assertFalse(resposta.json()["ia_contexto_disponivel"])
+
+    def test_aviso_de_ia_disponivel_quando_configurada(self):
+        with (
+            patch.object(api, "IA_CONTEXTO", True),
+            patch("ia_contexto.chave_api", return_value="chave"),
+            patch("ia_contexto.sugerir_dados_sensiveis", return_value=[]),
+        ):
+            resposta = cliente.post(
+                "/api/analisar",
+                files={
+                    "arquivo": (
+                        "com_ia.txt",
+                        b"Paciente relatou diagnostico.\n",
+                        "text/plain",
+                    )
+                },
+            )
+        self.assertEqual(resposta.status_code, 200)
+        self.assertTrue(resposta.json()["ia_contexto_disponivel"])
+
     def test_sugestao_da_ia_nao_vem_marcada(self):
         sugestoes = [
             {
@@ -373,11 +647,17 @@ class TesteAnalise(unittest.TestCase):
         ia_contexto._cache.clear()
 
 
+def selecao_json(*pares: tuple[str, str]) -> str:
+    """Campo `itens` do POST /api/censurar, no formato que o cliente envia."""
+    return json.dumps([{"dado": dado, "tipo": tipo} for dado, tipo in pares])
+
+
 class TesteCensura(unittest.TestCase):
     def test_imagem_censurada_remove_pixels(self):
         resposta = cliente.post(
             "/api/censurar",
             files={"arquivo": ("teste.png", imagem_com_cpf(), "image/png")},
+            data={"itens": selecao_json(("123.456.789-09", "CPF"))},
         )
 
         self.assertEqual(resposta.status_code, 200)
@@ -387,72 +667,294 @@ class TesteCensura(unittest.TestCase):
         self.assertNotIn("123.456.789-09", texto_ocr)
 
     def test_pdf_censurado_remove_cpf_confirmado(self):
-        documento = fitz.open()
-        pagina = documento.new_page(width=300, height=200)
-        pagina.insert_text((30, 50), "CPF: 123.456.789-09", fontsize=12)
-        pdf = documento.tobytes()
-        documento.close()
+        pdf = pdf_texto("CPF: 123.456.789-09")
 
         resposta = cliente.post(
             "/api/censurar",
             files={"arquivo": ("teste.pdf", pdf, "application/pdf")},
+            data={"itens": selecao_json(("123.456.789-09", "CPF"))},
         )
 
         self.assertEqual(resposta.status_code, 200)
         self.assertEqual(resposta.headers["content-type"], "application/pdf")
-        resultado = fitz.open(stream=resposta.content, filetype="pdf")
-        texto = resultado[0].get_text()
-        resultado.close()
-        self.assertEqual(texto, "")
+        with pdfplumber.open(io.BytesIO(resposta.content)) as resultado:
+            pagina = resultado.pages[0]
+            self.assertEqual((pagina.extract_text() or "").strip(), "")
+            self.assertEqual(len(pagina.images), 1)
+
+    def test_pdf_censurado_remove_cpf_com_espacos(self):
+        # O achado vem com espaços ("123 456 789 09") e o texto do PDF também;
+        # _normalizar junta os dois lados e a caixa é removida.
+        pdf = pdf_texto("CPF: 123 456 789 09")
+
+        resposta = cliente.post(
+            "/api/censurar",
+            files={"arquivo": ("teste.pdf", pdf, "application/pdf")},
+            data={"itens": selecao_json(("123 456 789 09", "CPF"))},
+        )
+
+        self.assertEqual(resposta.status_code, 200)
+        with pdfplumber.open(io.BytesIO(resposta.content)) as resultado:
+            pagina = resultado.pages[0]
+            self.assertNotIn("123 456 789 09", pagina.extract_text() or "")
+            self.assertEqual((pagina.extract_text() or "").strip(), "")
+
+    def test_pdf_censurado_remove_telefone(self):
+        pdf = pdf_texto(
+            "Telefone: 83 6483-5030", "Telefone: +55 94 0391-1718"
+        )
+
+        resposta = cliente.post(
+            "/api/censurar",
+            files={"arquivo": ("teste.pdf", pdf, "application/pdf")},
+            data={
+                "itens": selecao_json(
+                    ("83 6483-5030", "Telefone"),
+                    ("+55 94 0391-1718", "Telefone"),
+                )
+            },
+        )
+
+        self.assertEqual(resposta.status_code, 200)
+        with pdfplumber.open(io.BytesIO(resposta.content)) as resultado:
+            self.assertEqual((resultado.pages[0].extract_text() or "").strip(), "")
+
+    def test_pdf_censurado_remove_data_de_nascimento(self):
+        pdf = pdf_texto("Data de nascimento: 12/03/1985")
+
+        resposta = cliente.post(
+            "/api/censurar",
+            files={"arquivo": ("teste.pdf", pdf, "application/pdf")},
+            data={
+                "itens": selecao_json(
+                    ("12/03/1985", "Data de nascimento")
+                )
+            },
+        )
+
+        self.assertEqual(resposta.status_code, 200)
+        with pdfplumber.open(io.BytesIO(resposta.content)) as resultado:
+            self.assertEqual((resultado.pages[0].extract_text() or "").strip(), "")
+
+    def test_pdf_censurado_remove_dados_bancarios(self):
+        pdf = pdf_texto("Agência: 1234-5", "Conta corrente: 67890-1")
+
+        resposta = cliente.post(
+            "/api/censurar",
+            files={"arquivo": ("teste.pdf", pdf, "application/pdf")},
+            data={
+                "itens": selecao_json(
+                    ("1234-5", "Agência bancária"),
+                    ("67890-1", "Conta bancária"),
+                )
+            },
+        )
+
+        self.assertEqual(resposta.status_code, 200)
+        with pdfplumber.open(io.BytesIO(resposta.content)) as resultado:
+            self.assertEqual((resultado.pages[0].extract_text() or "").strip(), "")
 
     def test_pdf_digitalizado_censura_pixels_da_imagem(self):
         try:
             fonte = ImageFont.truetype("DejaVuSans.ttf", 46)
         except OSError:
             fonte = ImageFont.load_default()
-        imagem = Image.new("RGB", (1000, 240), "white")
+        # Canvas 900x216: o fator de escala do render a 300 DPI é o que o
+        # Tesseract lê os dígitos sem pontuação espúria (ver pdf_imagem).
+        imagem = Image.new("RGB", (900, 216), "white")
         ImageDraw.Draw(imagem).text(
             (30, 70), "CPF: 678.085.841-26", font=fonte, fill="black"
         )
-        buffer = io.BytesIO()
-        imagem.save(buffer, format="PNG")
-
-        documento = fitz.open()
-        pagina = documento.new_page(width=500, height=120)
-        pagina.insert_image(pagina.rect, stream=buffer.getvalue())
-        pdf = documento.tobytes()
-        documento.close()
+        pdf = pdf_imagem(imagem, 500, 120)
 
         resposta = cliente.post(
             "/api/censurar",
             files={"arquivo": ("digitalizado.pdf", pdf, "application/pdf")},
+            data={"itens": selecao_json(("678.085.841-26", "CPF"))},
         )
 
         self.assertEqual(resposta.status_code, 200)
-        resultado = fitz.open(stream=resposta.content, filetype="pdf")
-        pixmap = resultado[0].get_pixmap(matrix=fitz.Matrix(1, 1), alpha=False)
-        texto = resultado[0].get_text()
-        resultado.close()
-        self.assertEqual(texto, "")
-        imagem_resultado = Image.frombytes(
-            "RGB", (pixmap.width, pixmap.height), pixmap.samples
+        with pdfplumber.open(io.BytesIO(resposta.content)) as resultado:
+            pagina = resultado.pages[0]
+            self.assertEqual((pagina.extract_text() or "").strip(), "")
+            render = pagina.to_image(resolution=150).original
+            texto_ocr = pytesseract.image_to_string(render, lang="por")
+            self.assertNotIn("678.085.841-26", texto_ocr)
+
+    def test_pdf_preserva_pagina_sem_alvo(self):
+        pdf = pdf_texto(
+            "CPF: 123.456.789-09", "Documento sem dados sensiveis."
         )
-        texto_ocr = pytesseract.image_to_string(imagem_resultado, lang="por")
-        self.assertNotIn("678.085.841-26", texto_ocr)
+
+        resposta = cliente.post(
+            "/api/censurar",
+            files={"arquivo": ("duas_paginas.pdf", pdf, "application/pdf")},
+            data={"itens": selecao_json(("123.456.789-09", "CPF"))},
+        )
+
+        self.assertEqual(resposta.status_code, 200)
+        with pdfplumber.open(io.BytesIO(resposta.content)) as resultado:
+            self.assertEqual(len(resultado.pages), 2)
+            primeira, segunda = resultado.pages
+            # Página com alvo: só imagem, sem camada de texto.
+            self.assertEqual((primeira.extract_text() or "").strip(), "")
+            self.assertEqual(len(primeira.images), 1)
+            # Página sem alvo: texto nativo preservado, sem rasterização.
+            self.assertIn("Documento sem dados sensiveis", segunda.extract_text() or "")
+            self.assertEqual(len(segunda.images), 0)
 
     def test_pdf_sem_achados_nao_retorna_original_como_censurado(self):
-        documento = fitz.open()
-        pagina = documento.new_page(width=300, height=200)
-        pagina.insert_text((30, 50), "Documento sem dados sensíveis.", fontsize=12)
-        pdf = documento.tobytes()
-        documento.close()
+        pdf = pdf_texto("Documento sem dados sensíveis.")
 
         resposta = cliente.post(
             "/api/censurar",
             files={"arquivo": ("sem_achados.pdf", pdf, "application/pdf")},
+            data={"itens": selecao_json(("123.456.789-09", "CPF"))},
         )
 
         self.assertEqual(resposta.status_code, 422)
+
+    def test_censurar_sem_itens_retorna_400(self):
+        pdf = pdf_texto("CPF: 123.456.789-09")
+
+        resposta = cliente.post(
+            "/api/censurar",
+            files={"arquivo": ("teste.pdf", pdf, "application/pdf")},
+        )
+
+        self.assertEqual(resposta.status_code, 400)
+
+    def test_censurar_itens_invalidos_retornam_400(self):
+        pdf = pdf_texto("CPF: 123.456.789-09")
+        invalidos = (
+            "[]",                            # nada selecionado
+            "isto não é json",               # fora do formato
+            '"123.456.789-09"',              # não é lista
+            '[{"tipo": "CPF"}]',             # sem dado
+            '[{"dado": "  ", "tipo": "CPF"}]',  # dado vazio
+            '[{"dado": 123, "tipo": "CPF"}]',   # dado não é texto
+        )
+        for campo in invalidos:
+            with self.subTest(campo=campo):
+                resposta = cliente.post(
+                    "/api/censurar",
+                    files={"arquivo": ("teste.pdf", pdf, "application/pdf")},
+                    data={"itens": campo},
+                )
+                self.assertEqual(resposta.status_code, 400)
+
+    def test_censurar_respeita_selecao_do_cliente(self):
+        # Só o CPF é escolhido: a página do telefone é copiada intacta.
+        pdf = pdf_texto("CPF: 123.456.789-09", "Telefone: 83 6483-5030")
+
+        resposta = cliente.post(
+            "/api/censurar",
+            files={"arquivo": ("dois.pdf", pdf, "application/pdf")},
+            data={"itens": selecao_json(("123.456.789-09", "CPF"))},
+        )
+
+        self.assertEqual(resposta.status_code, 200)
+        with pdfplumber.open(io.BytesIO(resposta.content)) as resultado:
+            primeira, segunda = resultado.pages
+            self.assertEqual((primeira.extract_text() or "").strip(), "")
+            self.assertIn("83 6483-5030", segunda.extract_text() or "")
+
+    def test_censurar_sugestao_de_ia_escolhida_e_censurada(self):
+        # "João Pereira" não é confirmado por regex/Presidio: só entra porque
+        # o cliente escolheu — o servidor localiza o literal no próprio texto.
+        pdf = pdf_texto("Responsável: João Pereira")
+
+        resposta = cliente.post(
+            "/api/censurar",
+            files={"arquivo": ("ia.pdf", pdf, "application/pdf")},
+            data={"itens": selecao_json(("João Pereira", "Nome"))},
+        )
+
+        self.assertEqual(resposta.status_code, 200)
+        with pdfplumber.open(io.BytesIO(resposta.content)) as resultado:
+            self.assertEqual(
+                (resultado.pages[0].extract_text() or "").strip(), ""
+            )
+
+    def test_censurar_item_nao_localizado_falha_fechada(self):
+        pdf = pdf_texto("CPF: 123.456.789-09")
+
+        resposta = cliente.post(
+            "/api/censurar",
+            files={"arquivo": ("teste.pdf", pdf, "application/pdf")},
+            data={"itens": selecao_json(("999.999.999-99", "CPF"))},
+        )
+
+        self.assertEqual(resposta.status_code, 422)
+
+    def test_temporarios_sao_removidos_apos_os_endpoints(self):
+        # Nenhum conteúdo processado pode ficar em disco: a pasta temporária
+        # de cada requisição tem de sumir junto com a resposta.
+        caminhos = []
+        original = api.tempfile.TemporaryDirectory
+
+        def espiar(*argumentos, **palavras):
+            temporario = original(*argumentos, **palavras)
+            caminhos.append(temporario.name)
+            return temporario
+
+        pdf = pdf_texto("CPF: 123.456.789-09")
+        with patch.object(api.tempfile, "TemporaryDirectory", side_effect=espiar):
+            censura = cliente.post(
+                "/api/censurar",
+                files={"arquivo": ("temporario.pdf", pdf, "application/pdf")},
+                data={"itens": selecao_json(("123.456.789-09", "CPF"))},
+            )
+            analise = cliente.post(
+                "/api/analisar",
+                files={
+                    "arquivo": (
+                        "temporario.txt",
+                        b"CPF: 123.456.789-09\n",
+                        "text/plain",
+                    )
+                },
+            )
+
+        self.assertEqual(censura.status_code, 200)
+        self.assertEqual(analise.status_code, 200)
+        self.assertTrue(caminhos)
+        for caminho in caminhos:
+            self.assertFalse(os.path.exists(caminho), caminho)
+
+    def test_censurar_acima_do_limite(self):
+        conteudo = b"a" * (20 * 1024 * 1024 + 1)
+        resposta = cliente.post(
+            "/api/censurar",
+            files={"arquivo": ("grande.pdf", conteudo, "application/pdf")},
+            data={"itens": selecao_json(("123.456.789-09", "CPF"))},
+        )
+        self.assertEqual(resposta.status_code, 413)
+
+    def test_censurar_fila_ocupada(self):
+        pdf = pdf_texto("CPF: 123.456.789-09")
+        with patch.object(api._limite_ocr, "acquire", return_value=False):
+            resposta = cliente.post(
+                "/api/censurar",
+                files={"arquivo": ("ocupado.pdf", pdf, "application/pdf")},
+                data={"itens": selecao_json(("123.456.789-09", "CPF"))},
+            )
+        self.assertEqual(resposta.status_code, 503)
+        self.assertEqual(resposta.headers["Retry-After"], "5")
+
+    def test_censurar_extensao_e_assinatura_invalidas(self):
+        resposta = cliente.post(
+            "/api/censurar",
+            files={"arquivo": ("teste.exe", b"MZ\x90\x00", "application/octet-stream")},
+        )
+        self.assertEqual(resposta.status_code, 400)
+
+        resposta = cliente.post(
+            "/api/censurar",
+            files={"arquivo": ("falso.pdf", b"isto nao e um pdf", "application/pdf")},
+            data={"itens": selecao_json(("123.456.789-09", "CPF"))},
+        )
+        self.assertEqual(resposta.status_code, 400)
 
 
 class TesteMetricaDeLog(unittest.TestCase):
