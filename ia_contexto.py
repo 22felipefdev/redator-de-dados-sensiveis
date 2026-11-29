@@ -126,6 +126,33 @@ def _limitar_a_bloco(texto: str, inicio: int, fim: int) -> int:
     return fim
 
 
+def _mascarar_confirmados(texto: str, spans: list[tuple[int, int]]) -> str:
+    """Cobre o que regex/Presidio já confirmou, sem mudar índices nem quebras."""
+    caracteres = list(texto)
+    for inicio, fim in sorted(spans):
+        inicio = max(0, min(inicio, len(texto)))
+        fim = max(inicio, min(fim, len(texto)))
+        for posicao in range(inicio, fim):
+            caracteres[posicao] = "█"
+    return "".join(caracteres)
+
+
+def _escapar_tags_documento(texto: str) -> str:
+    """Impede que o texto feche o delimitador; troca um caractere por outro."""
+    return texto.replace("<documento>", "‹documento>").replace(
+        "</documento>", "‹/documento>"
+    )
+
+
+def _texto_para_ia(texto: str, spans: list[tuple[int, int]]) -> str:
+    return _escapar_tags_documento(_mascarar_confirmados(texto, spans))
+
+
+def _sobrepoe(inicio: int, fim: int, spans: list[tuple[int, int]]) -> bool:
+    return any(inicio < fim_confirmado and inicio_confirmado < fim
+               for inicio_confirmado, fim_confirmado in spans)
+
+
 def _separar_sobreposicoes(sugestoes: list[dict], texto: str) -> list[dict]:
     """Recorta trechos sobrepostos para que cada sugestão tenha um só tipo.
 
@@ -175,8 +202,12 @@ def _separar_sobreposicoes(sugestoes: list[dict], texto: str) -> list[dict]:
     return aceitos
 
 
-def _validar(sugestoes: list[SugestaoContexto], texto: str) -> list[dict]:
-    """Descarta sugestão que não seja cópia literal do texto recebido."""
+def _validar(
+    sugestoes: list[SugestaoContexto],
+    texto: str,
+    spans_confirmados: list[tuple[int, int]] = (),
+) -> list[dict]:
+    """Descarta sugestão que não seja cópia literal ou que repita um confirmado."""
     validadas = []
     vistas = set()
 
@@ -189,6 +220,10 @@ def _validar(sugestoes: list[SugestaoContexto], texto: str) -> list[dict]:
         # limites gerais antes de transformar sugestão em item selecionável.
         fim = _limitar_a_bloco(texto, inicio, inicio + len(sugestao.trecho))
         if fim <= inicio:
+            continue
+        # O que o modelo viu mascarado não pode virar sugestão: o dado já
+        # foi decidido por regex/Presidio e nunca é pré-marcado pela IA.
+        if _sobrepoe(inicio, fim, spans_confirmados):
             continue
         trecho = texto[inicio:fim]
         if sugestao.confianca < CONFIANCA_MINIMA:
@@ -223,8 +258,16 @@ def _validar(sugestoes: list[SugestaoContexto], texto: str) -> list[dict]:
     return _separar_sobreposicoes(validadas, texto)
 
 
-def _consultar(texto: str, api_key: str) -> list[dict]:
-    """Chama o endpoint configurado e devolve só o que passou pela validação."""
+def _consultar(
+    texto: str,
+    api_key: str,
+    texto_original: str | None = None,
+    spans_confirmados: list[tuple[int, int]] = (),
+) -> list[dict]:
+    """Chama o endpoint configurado e devolve só o que passou pela validação.
+
+    `texto` já chega mascarado; índices e trechos são avaliados no original.
+    """
     http_client = httpx.Client(timeout=TIMEOUT)
 
     client = instructor.from_openai(
@@ -404,7 +447,8 @@ def _consultar(texto: str, api_key: str) -> list[dict]:
     )
 
     http_client.close()
-    return _validar(resposta.sugestoes, texto)
+    original = texto if texto_original is None else texto_original
+    return _validar(resposta.sugestoes, original, spans_confirmados)
 
 
 def _chave_cache(texto: str) -> str:
@@ -422,9 +466,16 @@ def _guardar_cache(chave: str, resultado: list[dict]) -> None:
             _cache.popitem(last=False)
 
 
-def _consultar_com_limite(texto: str, api_key: str) -> list[dict]:
+def _consultar_com_limite(
+    texto: str,
+    api_key: str,
+    spans_confirmados: list[tuple[int, int]] = (),
+) -> list[dict]:
     """Impõe prazo total e guarda o resultado mesmo se ele chegar depois."""
-    chave = _chave_cache(texto)
+    # O cache chaveia o que foi enviado: dois documentos com os mesmos dados
+    # confirmados e o mesmo contexto não gastam cota duas vezes.
+    texto_para_ia = _texto_para_ia(texto, spans_confirmados)
+    chave = _chave_cache(texto_para_ia)
     with _cache_lock:
         if chave in _cache:
             _cache.move_to_end(chave)
@@ -435,7 +486,12 @@ def _consultar_com_limite(texto: str, api_key: str) -> list[dict]:
 
     def trabalho() -> None:
         try:
-            resultado = _consultar(texto, api_key)
+            resultado = _consultar(
+                texto_para_ia,
+                api_key,
+                texto_original=texto,
+                spans_confirmados=spans_confirmados,
+            )
         except Exception as erro:
             if "429" in str(erro):
                 logger.warning(
@@ -469,7 +525,10 @@ def _consultar_com_limite(texto: str, api_key: str) -> list[dict]:
         return []
 
 
-def sugerir_dados_sensiveis(texto: str) -> list[dict]:
+def sugerir_dados_sensiveis(
+    texto: str,
+    spans_confirmados: list[tuple[int, int]] = (),
+) -> list[dict]:
     """Ponto de entrada: sempre devolve uma lista (vazia em caso de falha)."""
     if not texto or not texto.strip():
         return []
@@ -480,7 +539,7 @@ def sugerir_dados_sensiveis(texto: str) -> list[dict]:
         return []
 
     try:
-        return _consultar_com_limite(texto, api_key)
+        return _consultar_com_limite(texto, api_key, spans_confirmados)
     except Exception:
         logger.exception("Falha na IA contextual; seguindo sem sugestões.")
         return []

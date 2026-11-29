@@ -230,7 +230,19 @@ def _itens_contexto(texto: str, confirmados: list) -> list[dict]:
     evitar duplicata também evite que o cliente marque duas vezes o mesmo dado.
     """
     # Importe tardio: com a flag desligada, a API não carrega a biblioteca da IA.
-    from ia_contexto import sugerir_dados_sensiveis
+    from ia_contexto import _localizar, sugerir_dados_sensiveis
+
+    # Só o que aparece literalmente no texto é coberto no payload: o dado
+    # reparado pelo OCR não pode ser mascarado por índice e segue protegido
+    # pela comparação de valores já existente abaixo.
+    spans_confirmados = []
+    for item in confirmados:
+        for valor in (item.dado, item.original or ""):
+            if not valor:
+                continue
+            inicio = _localizar(valor, texto, 0)
+            if inicio is not None:
+                spans_confirmados.append((inicio, inicio + len(valor)))
 
     ja_confirmados = [
         comparavel
@@ -240,7 +252,9 @@ def _itens_contexto(texto: str, confirmados: list) -> list[dict]:
     ]
 
     itens = []
-    for sugestao in sugerir_dados_sensiveis(texto):
+    for sugestao in sugerir_dados_sensiveis(
+        texto, spans_confirmados=spans_confirmados
+    ):
         trecho = _compara_trecho(sugestao["trecho"])
         # Só o mesmo valor (ou o valor com rótulo, ex.: "Telefone (11) ...").
         # Um nome que aparece dentro do e-mail confirmado NÃO é duplicata.
