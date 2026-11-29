@@ -28,12 +28,15 @@ services:
     # Hot reload do Python sem trazer .venv, corpus nem imagens para o container.
     volumes:
       - ./api.py:/app/api.py:ro
+      - ./censura.py:/app/censura.py:ro
       - ./conhecimento_lgpd.py:/app/conhecimento_lgpd.py:ro
       - ./knowledge:/app/knowledge:ro
       - ./detector.py:/app/detector.py:ro
+      - ./dominios.py:/app/dominios.py:ro
       - ./ia_contexto.py:/app/ia_contexto.py:ro
       - ./ocr.py:/app/ocr.py:ro
       - ./ocr_posicoes.py:/app/ocr_posicoes.py:ro
+      - ./perfis.py:/app/perfis.py:ro
       - ./presidio_detector.py:/app/presidio_detector.py:ro
       - ./regex_parser.py:/app/regex_parser.py:ro
       - ./test_api.py:/app/test_api.py:ro

@@ -1,0 +1,75 @@
+r"""Guarda: todo import local de api.py precisa entrar na imagem e no volume de dev."""
+import ast
+import unittest
+from pathlib import Path
+
+RAIZ = Path(__file__).resolve().parent.parent
+
+
+def _imports_locais(caminho: Path) -> set[str]:
+    arvore = ast.parse(caminho.read_text(encoding="utf-8"))
+    nomes = set()
+    for no in ast.walk(arvore):
+        if isinstance(no, ast.Import):
+            nomes.update(alias.name.split(".")[0] for alias in no.names)
+        elif isinstance(no, ast.ImportFrom) and no.level == 0 and no.module:
+            nomes.add(no.module.split(".")[0])
+    return nomes
+
+
+def _modulos_transitivos() -> set[str]:
+    encontrados = set()
+    fila = [RAIZ / "api.py"]
+    while fila:
+        atual = fila.pop()
+        for nome in _imports_locais(atual):
+            caminho = RAIZ / f"{nome}.py"
+            if caminho.is_file() and nome not in encontrados:
+                encontrados.add(nome)
+                fila.append(caminho)
+    return encontrados
+
+
+def _linhas_copy() -> list[str]:
+    linhas = (RAIZ / "Dockerfile").read_text(encoding="utf-8").splitlines()
+    resultado = []
+    atual = ""
+    for linha in linhas:
+        trecho = linha.strip()
+        atual = f"{atual} {trecho}" if atual else trecho
+        if not atual.startswith("COPY ") or "--from=" in atual:
+            atual = ""
+            continue
+        if not linha.rstrip().endswith("\\"):
+            resultado.append(atual)
+            atual = ""
+    return resultado
+
+
+def _arquivos_copiados() -> set[str]:
+    arquivos = set()
+    for linha in _linhas_copy():
+        for parte in linha.split()[1:-1]:
+            if parte.endswith((".py", ".json")):
+                arquivos.add(Path(parte).name)
+    return arquivos
+
+
+class TesteImagemDaApi(unittest.TestCase):
+    def test_imports_locais_estao_no_copy(self):
+        faltando = sorted(
+            f"{nome}.py"
+            for nome in _modulos_transitivos()
+            if f"{nome}.py" not in _arquivos_copiados()
+        )
+        self.assertEqual(faltando, [], "modulos ausentes no COPY do Dockerfile")
+
+    def test_compose_de_desenvolvimento_monta_os_modulos(self):
+        conteudo = (RAIZ / "docker-compose.yml").read_text(encoding="utf-8")
+        for nome in sorted(_modulos_transitivos()):
+            with self.subTest(modulo=nome):
+                self.assertIn(f"./{nome}.py:/app/{nome}.py:ro", conteudo)
+
+
+if __name__ == "__main__":
+    unittest.main()
