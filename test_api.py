@@ -28,7 +28,12 @@ from censura import _caixas_correspondentes
 from api import app
 from detector import identificar_dados_sensiveis
 from presidio_detector import analisar_texto
-from regex_parser import extrair_evidencias, normalizar_cnpj, validar_cnpj
+from regex_parser import (
+    extrair_cartoes_validos,
+    extrair_evidencias,
+    normalizar_cnpj,
+    validar_cnpj,
+)
 
 cliente = TestClient(app)
 
@@ -333,6 +338,34 @@ class TesteCnpjAlfanumerico(unittest.TestCase):
         with pdfplumber.open(io.BytesIO(resposta.content)) as resultado:
             texto_saida = resultado.pages[0].extract_text() or ""
         self.assertNotIn("12.ABC.345/01DE-35", texto_saida)
+
+
+class TesteContextoDeCartao(unittest.TestCase):
+    NUMERO = "4539 1488 0343 6467"
+
+    def test_palavras_que_contem_marca_de_bandeira_nao_bastam(self):
+        for prefixo in (
+            "Pago pelo titular:",
+            "Favor revisar o numero",
+            "Segue o modelo",
+        ):
+            with self.subTest(prefixo=prefixo):
+                self.assertEqual(
+                    extrair_cartoes_validos(f"{prefixo} {self.NUMERO}"), []
+                )
+
+    def test_contexto_explicito_de_cartao_continua_detectando(self):
+        for prefixo in (
+            "Cartão de crédito:",
+            "Visa",
+            "cartão Elo",
+            "Cartões:",
+        ):
+            with self.subTest(prefixo=prefixo):
+                self.assertEqual(
+                    extrair_cartoes_validos(f"{prefixo} {self.NUMERO}"),
+                    [self.NUMERO],
+                )
 
 
 class TesteDetector(unittest.TestCase):

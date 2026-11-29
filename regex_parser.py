@@ -124,7 +124,7 @@ PADRAO_CARTAO = re.compile(
     r"(?![0-9])(?![ \t.\-/][0-9])"
 )
 CONTEXTO_CARTAO = re.compile(
-    r"cart[aã]o|visa|master\s*card|mastercard|elo|amex|american\s+express",
+    r"\b(?:cart(?:[aã]o|[õo]es)|visa|master\s*card|elo|amex|american\s+express)\b",
     re.IGNORECASE,
 )
 PADRAO_OFICIO = re.compile(
