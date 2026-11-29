@@ -28,7 +28,7 @@ from censura import _caixas_correspondentes
 from api import app
 from detector import identificar_dados_sensiveis
 from presidio_detector import analisar_texto
-from regex_parser import extrair_evidencias
+from regex_parser import extrair_evidencias, normalizar_cnpj, validar_cnpj
 
 cliente = TestClient(app)
 
@@ -297,6 +297,42 @@ class TesteLimiteDeCorpo(unittest.TestCase):
         asyncio.run(executar())
         self.assertEqual(mensagens[0]["type"], "http.response.start")
         self.assertEqual(mensagens[0]["status"], 413)
+
+
+class TesteCnpjAlfanumerico(unittest.TestCase):
+    def test_validacao_e_normalizacao(self):
+        casos = (
+            ("12.ABC.345/01DE-35", True, "12ABC34501DE35"),
+            ("11.222.333/0001-81", True, "11222333000181"),
+            ("11.222.333/OOO1-81", True, "11222333000181"),
+            ("12.ABC.345/01DE-36", False, None),
+            ("00.000.000/0000-00", False, None),
+        )
+        for valor, valido, normalizado in casos:
+            with self.subTest(valor=valor):
+                self.assertEqual(validar_cnpj(valor), valido)
+                if normalizado is not None:
+                    self.assertEqual(normalizar_cnpj(valor), normalizado)
+
+    def test_relatorio_e_censura_reconhecem_o_cnpj_alfanumerico(self):
+        texto = "CNPJ: 12.ABC.345/01DE-35"
+        relatorio = identificar_dados_sensiveis(
+            texto, extrair_evidencias(texto), analisar_texto(texto)
+        )
+        self.assertIn(
+            ("CNPJ", "12ABC34501DE35"),
+            [(item.tipo, item.dado) for item in relatorio.itens],
+        )
+
+        resposta = cliente.post(
+            "/api/censurar",
+            files={"arquivo": ("cnpj.pdf", pdf_texto(texto), "application/pdf")},
+            data={"itens": selecao_json(("12ABC34501DE35", "CNPJ"))},
+        )
+        self.assertEqual(resposta.status_code, 200)
+        with pdfplumber.open(io.BytesIO(resposta.content)) as resultado:
+            texto_saida = resultado.pages[0].extract_text() or ""
+        self.assertNotIn("12.ABC.345/01DE-35", texto_saida)
 
 
 class TesteDetector(unittest.TestCase):

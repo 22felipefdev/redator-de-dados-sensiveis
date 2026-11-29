@@ -156,8 +156,9 @@ _MAPA_OCR_CNPJ = str.maketrans({
 })
 
 def normalizar_cnpj(valor: str) -> str:
-    """Normaliza e converte confusões comuns de OCR antes do dígito verificador."""
-    return re.sub(r"[^A-Z0-9]", "", valor.upper()).translate(_MAPA_OCR_CNPJ)
+    """Mantém o CNPJ alfanumérico; só converte letras quando há ruído de OCR."""
+    bruto = re.sub(r"[^A-Z0-9]", "", valor.upper())
+    return bruto if _cnpj_estruturalmente_valido(bruto) else bruto.translate(_MAPA_OCR_CNPJ)
 
 
 def calcular_digito_cnpj(base: str, pesos: tuple[int, ...]) -> str:
@@ -168,23 +169,21 @@ def calcular_digito_cnpj(base: str, pesos: tuple[int, ...]) -> str:
     resto = soma % 11
     return "0" if resto < 2 else str(11 - resto)
 
-def validar_cnpj(valor: str) -> bool:
-    cnpj = normalizar_cnpj(valor)
-
-    if len(cnpj) != 14 or not cnpj.isdigit() or len(set(cnpj)) == 1:
+def _cnpj_estruturalmente_valido(cnpj: str) -> bool:
+    """Valida CNPJ numérico ou alfanumérico, inclusive os dígitos finais."""
+    if not re.fullmatch(r"[A-Z0-9]{12}[0-9]{2}", cnpj) or len(set(cnpj)) == 1:
         return False
-
-    pesos_primeiro_digito = (5, 4, 3, 2, 9, 8, 7, 6, 5, 4, 3, 2)
-    pesos_segundo_digito = (6, 5, 4, 3, 2, 9, 8, 7, 6, 5, 4, 3, 2)
-
     primeiro = calcular_digito_cnpj(
-        cnpj[:12], pesos_primeiro_digito
+        cnpj[:12], (5, 4, 3, 2, 9, 8, 7, 6, 5, 4, 3, 2)
     )
     segundo = calcular_digito_cnpj(
-        cnpj[:12] + primeiro, pesos_segundo_digito
+        cnpj[:12] + primeiro, (6, 5, 4, 3, 2, 9, 8, 7, 6, 5, 4, 3, 2)
     )
-
     return cnpj[-2:] == primeiro + segundo
+
+
+def validar_cnpj(valor: str) -> bool:
+    return _cnpj_estruturalmente_valido(normalizar_cnpj(valor))
 
 
 def validar_cpf(valor: str) -> bool:
