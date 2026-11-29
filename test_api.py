@@ -268,6 +268,53 @@ class TesteExtracaoDeTexto(unittest.TestCase):
         self.assertIn("529.982.247-25", texto)
 
 
+class TesteDecodificacaoDeTexto(unittest.TestCase):
+    CONTEUDO = "Ação; João; 123.456.789-09"
+
+    def test_utf8_com_e_sem_bom(self):
+        limpo = self.CONTEUDO.encode("utf-8")
+        for rotulo, conteudo in (
+            ("sem BOM", limpo),
+            ("com BOM", b"\xef\xbb\xbf" + limpo),
+        ):
+            with self.subTest(rotulo=rotulo):
+                self.assertEqual(ocr.decodificar_texto(conteudo), self.CONTEUDO)
+
+    def test_cp1252_preserva_acentos_na_extracao(self):
+        conteudo = self.CONTEUDO.encode("cp1252")
+        self.assertEqual(ocr.decodificar_texto(conteudo), self.CONTEUDO)
+        with tempfile.TemporaryDirectory() as diretorio:
+            caminho = Path(diretorio) / "dados.csv"
+            caminho.write_bytes(conteudo)
+            self.assertIn("João", ocr.extrair_texto(caminho))
+
+    def test_bytes_invalidos_nao_tem_decodificacao(self):
+        self.assertIsNone(ocr.decodificar_texto(b"\x81\x8d\x00"))
+
+    def test_api_detecta_cpf_em_csv_cp1252(self):
+        resposta = cliente.post(
+            "/api/analisar",
+            files={
+                "arquivo": ("dados.csv", self.CONTEUDO.encode("cp1252"), "text/csv")
+            },
+        )
+        self.assertEqual(resposta.status_code, 200)
+        self.assertIn(
+            ("CPF", "123.456.789-09"),
+            [
+                (item["tipo"], item["dado"])
+                for item in resposta.json()["itens"]
+            ],
+        )
+
+    def test_api_rejeita_bytes_invalidos(self):
+        resposta = cliente.post(
+            "/api/analisar",
+            files={"arquivo": ("dados.csv", b"\x81\x8d\x00", "text/csv")},
+        )
+        self.assertEqual(resposta.status_code, 400)
+
+
 class TesteLimiteDeCorpo(unittest.TestCase):
     def test_content_length_acima_do_limite_e_rejeitado_sem_ler_o_corpo(self):
         limite = api.TAMANHO_MAXIMO + 1024 * 1024

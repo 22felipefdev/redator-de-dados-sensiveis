@@ -24,7 +24,12 @@ from censura import (
 )
 from detector import identificar_dados_sensiveis
 from dominios import DOMINIOS, dominio_de
-from ocr import EXTENSOES_IMAGEM, EXTENSOES_TEXTO, extrair_texto
+from ocr import (
+    EXTENSOES_IMAGEM,
+    EXTENSOES_TEXTO,
+    decodificar_texto,
+    extrair_texto,
+)
 from perfis import PERFIS, publicos, validar_niveis
 from ocr_posicoes import analisar_imagem
 from presidio_detector import analisar_texto
@@ -265,11 +270,7 @@ def _ia_disponivel() -> bool:
 def assinatura_valida(conteudo: bytes, extensao: str) -> bool:
     """Confere o tipo real pelo cabeçalho, não apenas pela extensão."""
     if extensao in EXTENSOES_TEXTO:
-        try:
-            conteudo.decode("utf-8")
-            return True
-        except UnicodeDecodeError:
-            return False
+        return decodificar_texto(conteudo) is not None
     if extensao == ".pdf":
         return conteudo.startswith(b"%PDF-")
     if extensao == ".png":

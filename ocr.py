@@ -27,6 +27,16 @@ def _preparar_imagem(imagem):
 EXTENSOES_TEXTO = {".txt", ".csv", ".json", ".log", ".py"}
 EXTENSOES_IMAGEM = {".png", ".jpg", ".jpeg", ".tif", ".tiff", ".bmp", ".webp"}
 
+def decodificar_texto(conteudo: bytes) -> str | None:
+    """Tenta UTF-8 (com BOM) e depois cp1252, sem descartar caracteres."""
+    for codificacao in ("utf-8-sig", "cp1252"):
+        try:
+            return conteudo.decode(codificacao)
+        except UnicodeDecodeError:
+            continue
+    return None
+
+
 # Um scan pode carregar um rodapé/carimbo nativo e ainda assim ser imagem na
 # maior parte da página; nesse caso o OCR também precisa rodar.
 COBERTURA_IMAGEM_MINIMA = 0.4
@@ -102,7 +112,10 @@ def extrair_texto(caminho, idioma="por"):
     extensao = arquivo.suffix.lower()
 
     if extensao in EXTENSOES_TEXTO:
-        return arquivo.read_text(encoding="utf-8", errors="ignore")
+        texto = decodificar_texto(arquivo.read_bytes())
+        if texto is None:
+            raise ValueError("Não foi possível decodificar o arquivo de texto.")
+        return texto
 
     if extensao == ".pdf":
         try:
