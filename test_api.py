@@ -1,4 +1,5 @@
 """Testes da API. Execute: docker compose exec api python -m unittest -v test_api"""
+import asyncio
 import io
 import json
 import os
@@ -260,6 +261,42 @@ class TesteExtracaoDeTexto(unittest.TestCase):
         ):
             texto = self.extrair(conteudo)
         self.assertIn("529.982.247-25", texto)
+
+
+class TesteLimiteDeCorpo(unittest.TestCase):
+    def test_content_length_acima_do_limite_e_rejeitado_sem_ler_o_corpo(self):
+        limite = api.TAMANHO_MAXIMO + 1024 * 1024
+
+        async def receber():
+            raise AssertionError("O corpo da requisição não deveria ser lido")
+
+        mensagens = []
+
+        async def enviar(mensagem):
+            mensagens.append(mensagem)
+
+        async def executar():
+            await api.app(
+                {
+                    "type": "http",
+                    "http_version": "1.1",
+                    "method": "POST",
+                    "scheme": "http",
+                    "path": "/api/analisar",
+                    "raw_path": b"/api/analisar",
+                    "query_string": b"",
+                    "root_path": "",
+                    "headers": [(b"content-length", str(limite + 1).encode())],
+                    "client": ("127.0.0.1", 1234),
+                    "server": ("testserver", 80),
+                },
+                receber,
+                enviar,
+            )
+
+        asyncio.run(executar())
+        self.assertEqual(mensagens[0]["type"], "http.response.start")
+        self.assertEqual(mensagens[0]["status"], 413)
 
 
 class TesteDetector(unittest.TestCase):

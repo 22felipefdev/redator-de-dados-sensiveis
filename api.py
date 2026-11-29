@@ -12,7 +12,7 @@ from pathlib import Path
 
 from fastapi import FastAPI, File, Form, HTTPException, UploadFile
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import StreamingResponse
+from fastapi.responses import JSONResponse, StreamingResponse
 from pydantic import BaseModel, Field
 
 from conhecimento_lgpd import referencias
@@ -49,6 +49,37 @@ app = FastAPI(
     redoc_url=None if producao else "/redoc",
     openapi_url=None if producao else "/openapi.json",
 )
+
+class LimiteCorpoMiddleware:
+    """Rejeita uploads anunciados acima do limite antes de qualquer parsing."""
+
+    def __init__(self, app):
+        self.app = app
+
+    async def __call__(self, scope, receive, send):
+        if scope["type"] != "http":
+            await self.app(scope, receive, send)
+            return
+        cabecalhos = dict(scope.get("headers", ()))
+        anunciado = cabecalhos.get(b"content-length")
+        if anunciado:
+            try:
+                tamanho = int(anunciado)
+            except ValueError:
+                tamanho = 0
+            # Mesma margem do proxy: 20 MiB + 1 MiB de overhead do multipart.
+            if tamanho > TAMANHO_MAXIMO + 1024 * 1024:
+                resposta = JSONResponse(
+                    status_code=413,
+                    content={"detail": "Arquivo maior que o limite de 20 MB."},
+                )
+                await resposta(scope, receive, send)
+                return
+        await self.app(scope, receive, send)
+
+
+# O middleware de limite fica dentro do CORS: o 413 também leva os headers da web.
+app.add_middleware(LimiteCorpoMiddleware)
 
 # Origens configuráveis: em produção, defina CORS_ORIGINS com o domínio real.
 origens = [

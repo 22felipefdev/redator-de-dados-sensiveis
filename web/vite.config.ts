@@ -19,6 +19,8 @@ export default defineConfig({
             '/api': {
                 target: alvoApi.replace(/\/$/, ''),
                 changeOrigin: true,
+                // Sem diretivas do Nginx no dev: o limite é da API e do front.
+                proxyTimeout: 120_000,
             },
         },
     },
@@ -27,6 +29,7 @@ export default defineConfig({
             '/api': {
                 target: alvoApi.replace(/\/$/, ''),
                 changeOrigin: true,
+                proxyTimeout: 120_000,
             },
         },
     },

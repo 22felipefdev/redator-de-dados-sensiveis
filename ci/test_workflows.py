@@ -106,5 +106,27 @@ class TesteWorkflows(unittest.TestCase):
         )
 
 
+class TesteConfiguracaoDoProxy(unittest.TestCase):
+    def test_nginx_api_limita_corpo_e_timeout_do_ocr(self):
+        conteudo = (RAIZ / "web" / "nginx.conf").read_text(encoding="utf-8")
+        inicio = conteudo.index("location /api/ {")
+        fim = conteudo.index("\n    }", inicio)
+        bloco = conteudo[inicio:fim]
+        for diretiva in (
+            "client_max_body_size 21m;",
+            "client_body_timeout 120s;",
+            "proxy_read_timeout 120s;",
+        ):
+            with self.subTest(diretiva=diretiva):
+                self.assertIn(diretiva, bloco)
+
+    def test_front_trata_413_do_proxy_com_mensagem(self):
+        conteudo = (RAIZ / "web" / "src" / "lib" / "redactor" / "api.ts").read_text(
+            encoding="utf-8"
+        )
+        self.assertIn("resposta.status === 413", conteudo)
+        self.assertIn("limite de 20 MB", conteudo)
+
+
 if __name__ == "__main__":
     unittest.main()
