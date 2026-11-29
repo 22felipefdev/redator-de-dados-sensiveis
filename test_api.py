@@ -3,9 +3,11 @@ import io
 import json
 import os
 import re
+import tempfile
 import time
 import unittest
 import zlib
+from pathlib import Path
 from unittest.mock import patch
 
 import pdfplumber
@@ -18,6 +20,7 @@ import instructor
 import api
 import dominios
 import ia_contexto
+import ocr
 import ocr_posicoes
 import perfis
 from censura import _caixas_correspondentes
@@ -34,7 +37,7 @@ def ocr_normalizado(imagem: Image.Image) -> str:
     return " ".join(pytesseract.image_to_string(imagem, lang="por").split())
 
 
-def imagem_com_cpf() -> bytes:
+def imagem_com_cpf(cpf: str = "123.456.789-09") -> bytes:
     try:
         fonte = ImageFont.truetype("DejaVuSans.ttf", 26)
     except OSError:
@@ -42,7 +45,7 @@ def imagem_com_cpf() -> bytes:
 
     imagem = Image.new("RGB", (900, 160), "white")
     desenho = ImageDraw.Draw(imagem)
-    desenho.text((20, 30), "CPF: 123.456.789-09", font=fonte, fill="black")
+    desenho.text((20, 30), f"CPF: {cpf}", font=fonte, fill="black")
     imagem = imagem.resize((1800, 320))
 
     buffer = io.BytesIO()
@@ -186,6 +189,77 @@ def pdf_imagem(imagem: Image.Image, largura: float, altura: float) -> bytes:
         buffer = io.BytesIO()
         documento.save(buffer, compress_streams=True)
     return buffer.getvalue()
+
+
+def pdf_digitalizado_com_rodape(imagem: Image.Image, rodape: str) -> bytes:
+    """PDF digitalizado com um texto nativo curto no rodapé da página."""
+    with pikepdf.new() as documento:
+        stream = documento.make_stream(zlib.compress(imagem.tobytes()))
+        stream.Filter = pikepdf.Name.FlateDecode
+        stream.Type = pikepdf.Name.XObject
+        stream.Subtype = pikepdf.Name.Image
+        stream.Width, stream.Height = imagem.size
+        stream.ColorSpace = pikepdf.Name.DeviceRGB
+        stream.BitsPerComponent = 8
+        pagina = documento.add_blank_page(page_size=(500, 120))
+        pagina.obj.Resources = pikepdf.Dictionary(
+            XObject=pikepdf.Dictionary(Im0=stream),
+            Font=pikepdf.Dictionary(
+                F1=pikepdf.Dictionary(
+                    Type=pikepdf.Name.Font,
+                    Subtype=pikepdf.Name.Type1,
+                    BaseFont=pikepdf.Name.Helvetica,
+                    Encoding=pikepdf.Name.WinAnsiEncoding,
+                )
+            ),
+        )
+        conteudo = (
+            b"q 500 0 0 120 0 0 cm /Im0 Do Q\n"
+            b"BT /F1 10 Tf 30 8 Td (" + rodape.encode("latin-1") + b") Tj ET"
+        )
+        pagina.obj.Contents = documento.make_stream(conteudo)
+        buffer = io.BytesIO()
+        documento.save(buffer, compress_streams=True)
+    return buffer.getvalue()
+
+
+class TesteExtracaoDeTexto(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        try:
+            idiomas = pytesseract.get_languages(config="")
+        except Exception:
+            raise unittest.SkipTest("Tesseract indisponivel neste ambiente")
+        if "por" not in idiomas:
+            raise unittest.SkipTest("Idioma por do Tesseract nao instalado")
+
+    def extrair(self, conteudo: bytes) -> str:
+        with tempfile.TemporaryDirectory() as diretorio:
+            caminho = Path(diretorio) / "documento.pdf"
+            caminho.write_bytes(conteudo)
+            return ocr.extrair_texto(caminho, idioma="por")
+
+    def test_pdf_escaneado_sem_texto_nativo_e_lido_pelo_ocr(self):
+        with Image.open(io.BytesIO(imagem_com_cpf("529.982.247-25"))) as imagem:
+            conteudo = pdf_imagem(imagem.copy(), 500, 120)
+        self.assertIn("529.982.247-25", self.extrair(conteudo))
+
+    def test_pdf_escaneado_com_rodape_nativo_tambem_e_lido_pelo_ocr(self):
+        with Image.open(io.BytesIO(imagem_com_cpf("529.982.247-25"))) as imagem:
+            conteudo = pdf_digitalizado_com_rodape(
+                imagem.copy(), "Assinado digitalmente"
+            )
+        texto = self.extrair(conteudo)
+        self.assertIn("529.982.247-25", texto)
+        self.assertIn("Assinado digitalmente", texto)
+
+    def test_pdf_100_percento_texto_nativo_nao_chama_ocr(self):
+        conteudo = pdf_texto("CPF: 529.982.247-25")
+        with patch.object(
+            ocr, "_ocr_imagem", side_effect=AssertionError("OCR nao deveria rodar")
+        ):
+            texto = self.extrair(conteudo)
+        self.assertIn("529.982.247-25", texto)
 
 
 class TesteDetector(unittest.TestCase):

@@ -27,6 +27,20 @@ def _preparar_imagem(imagem):
 EXTENSOES_TEXTO = {".txt", ".csv", ".json", ".log", ".py"}
 EXTENSOES_IMAGEM = {".png", ".jpg", ".jpeg", ".tif", ".tiff", ".bmp", ".webp"}
 
+# Um scan pode carregar um rodapé/carimbo nativo e ainda assim ser imagem na
+# maior parte da página; nesse caso o OCR também precisa rodar.
+COBERTURA_IMAGEM_MINIMA = 0.4
+
+
+def _imagens_cobrem_pagina(pagina) -> bool:
+    area = float(pagina.width) * float(pagina.height)
+    coberta = sum(
+        max(0.0, float(i["x1"]) - float(i["x0"]))
+        * max(0.0, float(i["bottom"]) - float(i["top"]))
+        for i in pagina.images
+    )
+    return area > 0 and coberta / area >= COBERTURA_IMAGEM_MINIMA
+
 
 def _ocr_imagem(imagem, idioma="por"):
     """Executa Tesseract. TESSERACT_CMD pode apontar para tesseract.exe no Windows."""
@@ -103,9 +117,13 @@ def extrair_texto(caminho, idioma="por"):
             for numero, pagina in enumerate(pdf.pages, start=1):
                 texto = (pagina.extract_text() or "").strip()
                 # Algumas páginas podem ter texto e outras ser digitalizadas.
-                if not texto:
+                # Texto nativo curto não dispensa o OCR quando há imagem cobrindo
+                # a página (scan com carimbo/rodapé).
+                if not texto or _imagens_cobrem_pagina(pagina):
                     imagem = _preparar_imagem(pagina.to_image(resolution=300).original)
-                    texto = _ocr_imagem(imagem, idioma).strip()
+                    ocr = _ocr_imagem(imagem, idioma).strip()
+                    if ocr and ocr not in texto:
+                        texto = f"{texto}\n{ocr}".strip()
                 if texto:
                     textos.append(f"[Página {numero}]\n{texto}")
         return "\n\n".join(textos)
