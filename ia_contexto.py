@@ -53,6 +53,9 @@ Categoria = Literal[
     "NOME_PESSOA", "ENDERECO", "SAUDE", "RELIGIAO", "POLITICA", "SINDICATO",
     "SEXUALIDADE", "ORIENTACAO_SEXUAL", "PLANEJAMENTO_FAMILIAR",
     "GENETICO_BIOMETRICO", "ETNIA_RACA", "FILIACAO", "MENOR_IDADE",
+    # Campos comuns em atestado/receita que a regex só confirma com rótulo.
+    "TELEFONE", "SEXO", "DATA_NASCIMENTO", "REGISTRO_PROFISSIONAL",
+    "PLANO_SAUDE", "ESTADO_CIVIL",
 ]
 
 
@@ -215,13 +218,13 @@ def _consultar(texto: str, api_key: str) -> list[dict]:
                    rua/bairro/localização, saúde, diagnóstico, medicamento, religião, opinião
                    política, filiação sindical ou partidária, vida sexual, orientação sexual,
                    planejamento familiar, dados genéticos/biométricos, origem étnica/racial,
-                   filiação e menoridade.
+                   filiação e menoridade. Também sinalize telefone (inclusive rotulado, se o formato for incomum), sexo, data de nascimento, registro profissional (o número de inscrição em CRM/CRF/OAB e conselhos, não a especialidade), número de plano de saúde e estado civil, mesmo quando o rótulo vier junto. O código descarta depois o que regex/Presidio já confirmou, então não precisa temer duplicata. SEXO é o campo civil "Masculino"/"Feminino"; identidade ou orientação use SEXUALIDADE ou ORIENTACAO_SEXUAL.
                    Em SAUDE, copie a frase completa literal que contextualiza a condição
                    (ex.: "portador do vírus HIV"), e não apenas a sigla ou o nome isolado.
                 6. Use somente uma destas categorias, em maiúsculas:
                    NOME_PESSOA, ENDERECO, SAUDE, RELIGIAO, POLITICA, SINDICATO, SEXUALIDADE,
                    ORIENTACAO_SEXUAL, PLANEJAMENTO_FAMILIAR, GENETICO_BIOMETRICO, ETNIA_RACA,
-                   FILIACAO, MENOR_IDADE.
+                   FILIACAO, MENOR_IDADE, TELEFONE, SEXO, DATA_NASCIMENTO, REGISTRO_PROFISSIONAL, PLANO_SAUDE, ESTADO_CIVIL.
                 7. "inicio" e "fim" são índices de caractere começando em 0, mas servem só como dica: o código recalcula pelo "trecho".
                    "inicio" é inclusivo e "fim" é exclusivo. O trecho texto[inicio:fim] deve ser
                    exatamente igual ao campo "trecho".
@@ -320,6 +323,19 @@ def _consultar(texto: str, api_key: str) -> list[dict]:
                       "contexto_presidio": ["Rua", "reside"],
                       "confianca": 0.94
                     }
+                  ]
+                }
+
+                Documento:
+                "Paciente Feminino, solteira, nascida em 12/03/1985. Contato 11 987654321. CRM 123456."
+                Saída:
+                {
+                  "sugestoes": [
+                    {"trecho": "Feminino", "inicio": 9, "fim": 17, "categoria": "SEXO", "contexto_presidio": ["Paciente"], "confianca": 0.92},
+                    {"trecho": "solteira", "inicio": 19, "fim": 27, "categoria": "ESTADO_CIVIL", "contexto_presidio": ["Paciente"], "confianca": 0.90},
+                    {"trecho": "12/03/1985", "inicio": 40, "fim": 50, "categoria": "DATA_NASCIMENTO", "contexto_presidio": ["nascida"], "confianca": 0.95},
+                    {"trecho": "11 987654321", "inicio": 60, "fim": 72, "categoria": "TELEFONE", "contexto_presidio": ["Contato"], "confianca": 0.91},
+                    {"trecho": "CRM 123456", "inicio": 74, "fim": 84, "categoria": "REGISTRO_PROFISSIONAL", "contexto_presidio": ["CRM"], "confianca": 0.93}
                   ]
                 }
 

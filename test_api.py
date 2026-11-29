@@ -17,7 +17,11 @@ import instructor
 import api
 import ia_contexto
 import ocr_posicoes
+from censura import _caixas_correspondentes
 from api import app
+from detector import identificar_dados_sensiveis
+from presidio_detector import analisar_texto
+from regex_parser import extrair_evidencias
 
 cliente = TestClient(app)
 
@@ -38,6 +42,24 @@ def imagem_com_cpf() -> bytes:
     return buffer.getvalue()
 
 
+def imagem_com_email_quebrado() -> bytes:
+    # Arial faz o Tesseract ler '@' como '(D', artefato já previsto no parser.
+    try:
+        fonte = ImageFont.truetype("arial.ttf", 32)
+    except OSError:
+        fonte = ImageFont.load_default()
+
+    imagem = Image.new("RGB", (900, 180), "white")
+    desenho = ImageDraw.Draw(imagem)
+    desenho.text((20, 25), "mariana.almeida@exampl", font=fonte, fill="black")
+    desenho.text((20, 85), "e.com", font=fonte, fill="black")
+    imagem = imagem.resize((1800, 360))
+
+    buffer = io.BytesIO()
+    imagem.save(buffer, format="PNG")
+    return buffer.getvalue()
+
+
 def pdf_texto(*paginas: str) -> bytes:
     """Monta um PDF mínimo com uma página de texto por valor, sem dependência."""
     objetos = {
@@ -46,7 +68,7 @@ def pdf_texto(*paginas: str) -> bytes:
            b" /Encoding /WinAnsiEncoding >>",
     }
     filhos = []
-    for numero, texto in enumerate(paginas):
+    for numero, conteudo_pagina in enumerate(paginas):
         pagina = 4 + 2 * numero
         conteudo = pagina + 1
         filhos.append(f"{pagina} 0 R")
@@ -57,7 +79,16 @@ def pdf_texto(*paginas: str) -> bytes:
         ).encode()
         # String de PDF é WinAnsi (latin-1): em UTF-8 o "ê" de "Agência"
         # vira dois glifos errados e o Tesseract lê lixo no lugar da palavra.
-        fluxo = f"BT /F1 12 Tf 30 100 Td ({texto}) Tj ET".encode("latin-1")
+        # Uma página pode receber várias linhas (receiver uma lista de textos).
+        linhas = (
+            conteudo_pagina
+            if isinstance(conteudo_pagina, (list, tuple))
+            else [conteudo_pagina]
+        )
+        fluxo = "\n".join(
+            f"BT /F1 12 Tf 30 {100 - 20 * indice} Td ({linha}) Tj ET"
+            for indice, linha in enumerate(linhas)
+        ).encode("latin-1")
         objetos[conteudo] = (
             b"<< /Length "
             + str(len(fluxo)).encode()
@@ -578,6 +609,75 @@ class TesteAnalise(unittest.TestCase):
         interpretacoes = conhecimento_lgpd.referencias("PLANEJAMENTO_FAMILIAR")
         self.assertTrue(any(ref["tipo"] == "interpretacao" for ref in interpretacoes))
 
+    def test_novas_categorias_sao_aceitas_e_tem_referencia_lgpd(self):
+        import conhecimento_lgpd
+
+        pares = [
+            ("Feminino", "SEXO"),
+            ("solteira", "ESTADO_CIVIL"),
+            ("12/03/1985", "DATA_NASCIMENTO"),
+            ("CRM 123456", "REGISTRO_PROFISSIONAL"),
+            ("plano 123", "PLANO_SAUDE"),
+            ("11 987654321", "TELEFONE"),
+        ]
+        novas = [categoria for _, categoria in pares]
+        texto = "Feminino solteira 12/03/1985 CRM 123456 plano 123 11 987654321"
+        sugestoes = [
+            ia_contexto.SugestaoContexto(
+                trecho=trecho, inicio=0, fim=len(trecho),
+                categoria=categoria, contexto_presidio=["Feminino"],
+                confianca=0.9,
+            )
+            for trecho, categoria in pares
+        ]
+        validadas = ia_contexto._validar(sugestoes, texto)
+        self.assertEqual(
+            {s["categoria"] for s in validadas}, set(novas)
+        )
+        for categoria in novas:
+            self.assertTrue(conhecimento_lgpd.referencias(categoria))
+
+    def test_sugestao_que_repite_confirmado_e_descartada(self):
+        sugestoes = [
+            {
+                "trecho": "(11) 987-654321",
+                "inicio": 0,
+                "fim": 15,
+                "categoria": "TELEFONE",
+                "contexto_presidio": ["Telefone"],
+                "confianca": 0.93,
+            },
+            {
+                "trecho": "Feminino",
+                "inicio": 0,
+                "fim": 8,
+                "categoria": "SEXO",
+                "contexto_presidio": ["Paciente"],
+                "confianca": 0.92,
+            },
+        ]
+        with (
+            patch.object(api, "IA_CONTEXTO", True),
+            patch("ia_contexto.sugerir_dados_sensiveis", return_value=sugestoes),
+        ):
+            resposta = cliente.post(
+                "/api/analisar",
+                files={
+                    "arquivo": (
+                        "receita.txt",
+                        b"Paciente Feminino. Telefone (11) 987-654321\n",
+                        "text/plain",
+                    )
+                },
+            )
+        self.assertEqual(resposta.status_code, 200)
+        contextuais = [
+            item for item in resposta.json()["itens"]
+            if item["origem"] == "contexto"
+        ]
+        self.assertEqual([item["tipo"] for item in contextuais], ["SEXO"])
+        self.assertFalse(contextuais[0]["selecionar_por_padrao"])
+
     def test_offsets_errados_sao_recalculados_pelo_trecho(self):
         texto = "Paciente com diagnóstico de asma."
         sugestoes = [
@@ -987,6 +1087,173 @@ class TesteMetricaDeLog(unittest.TestCase):
         self.assertIn("candidatos_regex=", linhas[0])
         # O campo antigo era solto: "70 ms: regex=7 presidio=..."
         self.assertNotRegex(linhas[0], r"(?<![a-z_])regex=\d+")
+
+
+class TestEmailQuebrado(unittest.TestCase):
+    """Quebra física no domínio não pode derrubar a detecção do e-mail."""
+
+    def itens(self, texto):
+        return identificar_dados_sensiveis(
+            texto, extrair_evidencias(texto), analisar_texto(texto)
+        ).itens
+
+    def test_quebra_por_newline(self):
+        itens = self.itens("E-mail: mariana.almeida@exampl\ne.com\n")
+        emails = [i for i in itens if i.tipo == "E-mail"]
+        self.assertEqual(
+            [i.dado for i in emails], ["mariana.almeida@example.com"]
+        )
+        self.assertIn("\n", emails[0].original)
+        self.assertTrue(emails[0].revisar)
+
+    def test_quebra_por_cid(self):
+        itens = self.itens("mariana.almeida@exampl(cid:10)e.com")
+        self.assertEqual(
+            [i.dado for i in itens if i.tipo == "E-mail"],
+            ["mariana.almeida@example.com"],
+        )
+
+    def test_email_completo_nao_cola_na_linha_seguinte(self):
+        itens = self.itens("contato@example.com\nsuporte@yahoo.com\n")
+        self.assertEqual(
+            sorted(i.dado for i in itens if i.tipo == "E-mail"),
+            ["contato@example.com", "suporte@yahoo.com"],
+        )
+
+    def test_sem_quebra_valida_nao_gera_item(self):
+        self.assertEqual(
+            [i.dado for i in self.itens("mariana@exampl\nproxima linha") if i.tipo == "E-mail"],
+            [],
+        )
+
+    def test_ruido_de_outra_coluna_entre_dominio_e_quebra(self):
+        # Arquivo real: "Email ...@exampl Idade 34" / "e.com". O ruído não
+        # entra no original, senão a censura apagaria também a idade.
+        itens = [
+            i for i in self.itens("Email mariana.almeida@exampl Idade 34\ne.com")
+            if i.tipo == "E-mail"
+        ]
+        self.assertEqual([i.dado for i in itens], ["mariana.almeida@example.com"])
+        self.assertEqual(
+            itens[0].original, "mariana.almeida@exampl\ne.com"
+        )
+
+    def test_telefone_com_rotulo_em_tres_mais_seis_digitos(self):
+        itens = [
+            i for i in self.itens("Telefone (11) 987-654321")
+            if i.tipo == "Telefone"
+        ]
+        self.assertTrue(itens)
+        self.assertEqual(
+            "".join(c for c in itens[0].dado if c.isdigit()),
+            "11987654321",
+        )
+
+    def test_api_devolve_item_quebrado_sem_mostrar_ia(self):
+        with patch.dict(os.environ, {"IA_CONTEXTO": "0"}):
+            resposta = cliente.post(
+                "/api/analisar",
+                files={
+                    "arquivo": (
+                        "receita.txt",
+                        b"E-mail: mariana.almeida@exampl\ne.com\n",
+                        "text/plain",
+                    )
+                },
+            )
+        self.assertEqual(resposta.status_code, 200)
+        itens = [
+            i for i in resposta.json()["itens"]
+            if i["origem"] == "deteccao" and i["tipo"] == "E-mail"
+        ]
+        self.assertEqual(
+            [i["dado"] for i in itens], ["mariana.almeida@example.com"]
+        )
+        self.assertTrue(all(i["selecionar_por_padrao"] for i in itens))
+
+    def palavras(self, *linhas):
+        return [
+            {
+                "texto": texto,
+                "x": 10,
+                "y": 10 + 40 * indice,
+                "largura": 220,
+                "altura": 24,
+                "linha": (1, 1, indice + 1),
+            }
+            for indice, texto in enumerate(linhas)
+        ]
+
+    def test_caixas_cobrem_as_duas_metades(self):
+        palavras = self.palavras("mariana.almeida@exampl", "e.com")
+        caixas = _caixas_correspondentes(
+            palavras, "mariana.almeida@exampl\ne.com"
+        )
+        self.assertEqual(len(caixas), 2)
+        self.assertEqual(sorted(c[1] for c in caixas), [10, 50])
+
+    def test_caixas_falham_fechadas_se_falta_uma_metade(self):
+        palavras = self.palavras("mariana.almeida@exampl")
+        self.assertEqual(
+            _caixas_correspondentes(
+                palavras, "mariana.almeida@exampl\ne.com"
+            ),
+            [],
+        )
+
+    def test_caixas_de_uma_linha_continuam_funcionando(self):
+        palavras = self.palavras("123.456.789-09")
+        self.assertEqual(
+            len(_caixas_correspondentes(palavras, "123.456.789-09")), 1
+        )
+
+    def test_api_censura_as_duas_linhas_do_email(self):
+        resposta = cliente.post(
+            "/api/censurar",
+            files={
+                "arquivo": (
+                    "email_quebrado.png",
+                    imagem_com_email_quebrado(),
+                    "image/png",
+                )
+            },
+            data={
+                "itens": selecao_json(
+                    ("mariana.almeida@example.com", "E-mail")
+                )
+            },
+        )
+        self.assertEqual(resposta.status_code, 200)
+        imagem = Image.open(io.BytesIO(resposta.content)).convert("RGB")
+        resultado = pytesseract.image_to_string(imagem, lang="por")
+        self.assertNotIn("mariana.almeida", resultado)
+        self.assertNotIn("e.com", resultado)
+
+    def test_api_censura_email_quebrado_em_pdf_com_texto_nativo(self):
+        # O raster lê "@exampl" como "Qiexamepl"; as caixas vêm do texto
+        # nativo e o campo ao lado ("Idade 34") precisa permanecer.
+        pdf = pdf_texto(["Email mariana.almeida@exampl Idade 34", "e.com"])
+        resposta = cliente.post(
+            "/api/censurar",
+            files={"arquivo": ("atestado.pdf", pdf, "application/pdf")},
+            data={
+                "itens": selecao_json(
+                    ("mariana.almeida@example.com", "E-mail")
+                )
+            },
+        )
+        self.assertEqual(resposta.status_code, 200)
+        with pdfplumber.open(io.BytesIO(resposta.content)) as resultado:
+            pagina = resultado.pages[0]
+            self.assertEqual(len(pagina.images), 1)
+            imagem = pagina.to_image(resolution=300).original.convert("RGB")
+            # O ruído da outra coluna não entra em `original` (teste unitário
+            # acima), então a caixa preta só cobre os pedaços do e-mail. O OCR
+            # da saída é usado só para provar que o dado sumiu: ele lê mal as
+            # palavras vizinhas ao retângulo e não serve para conferir "Idade".
+            texto = pytesseract.image_to_string(imagem, lang="por")
+            self.assertNotIn("mariana.almeida", texto)
+            self.assertNotIn("e.com", texto)
 
 
 if __name__ == "__main__":

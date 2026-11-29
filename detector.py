@@ -20,6 +20,17 @@ TIPOS_E_RISCOS = (
 )
 
 
+def _email_confirmada_presidio(valor: str) -> bool:
+    """Confirma o endereço reunido com o mesmo reconhecedor do fluxo normal."""
+    from presidio_detector import analisar_texto
+
+    return any(
+        resultado.entity_type == "EMAIL_ADDRESS"
+        and valor[resultado.start:resultado.end] == valor
+        for resultado in analisar_texto(valor)
+    )
+
+
 @dataclass
 class ItemSensivel:
     dado: str
@@ -118,6 +129,14 @@ def cruzar_evidencias(texto, evidencias_regex, resultados_presidio):
         if email.get("revisar", True)
     ]
 
+    # E-mails partidos em duas linhas só entram se o endereço reunido passar
+    # pelo Presidio. A regex sozinha não decide: as duas camadas concordam.
+    confirmadas["emails_quebrados"] = [
+        email["valor"]
+        for email in evidencias_regex.get("emails_quebrados", [])
+        if _email_confirmada_presidio(email["valor"])
+    ]
+
     return confirmadas
 
 
@@ -145,16 +164,18 @@ def identificar_dados_sensiveis(
 
     grupos = TIPOS_E_RISCOS + (
         ("emails_reparados", "E-mail", "medio"),
+        ("emails_quebrados", "E-mail", "medio"),
     )
     relatorio = Relatorio()
     vistos = set()
     originais = {
         email["valor"]: email.get("original")
-        for email in evidencias_regex.get("emails_reparados", [])
+        for chave in ("emails_reparados", "emails_quebrados")
+        for email in evidencias_regex.get(chave, [])
     }
 
     for chave, tipo, risco in grupos:
-        revisar = chave == "emails_reparados"
+        revisar = chave in ("emails_reparados", "emails_quebrados")
         for valor in confirmadas.get(chave, []):
             dado = str(valor).strip()
             identificador = (tipo, dado.casefold())

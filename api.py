@@ -3,6 +3,7 @@ import hashlib
 import json
 import logging
 import os
+import re
 import tempfile
 import threading
 import time
@@ -154,13 +155,37 @@ def _chave_cache(conteudo: bytes) -> str:
     return hashlib.sha256(conteudo).hexdigest() + VERSAO_CACHE
 
 
-def _itens_contexto(texto: str) -> list[dict]:
-    """Sugestões da IA: apenas pistas, nunca marcadas por padrão."""
+def _compara_trecho(valor: str) -> str:
+    """Só para comparar sugestão com dado já confirmado; nunca altera a saída."""
+    return re.sub(r"\W+", "", valor, flags=re.UNICODE).casefold()
+
+
+def _itens_contexto(texto: str, confirmados: list) -> list[dict]:
+    """Sugestões da IA: apenas pistas, nunca marcadas por padrão.
+
+    Um trecho que já foi confirmado por regex/Presidio não vira sugestão:
+    evitar duplicata também evite que o cliente marque duas vezes o mesmo dado.
+    """
     # Importe tardio: com a flag desligada, a API não carrega a biblioteca da IA.
     from ia_contexto import sugerir_dados_sensiveis
 
+    ja_confirmados = [
+        comparavel
+        for item in confirmados
+        for valor in (item.dado, item.original or "")
+        if (comparavel := _compara_trecho(valor))
+    ]
+
     itens = []
     for sugestao in sugerir_dados_sensiveis(texto):
+        trecho = _compara_trecho(sugestao["trecho"])
+        # Só o mesmo valor (ou o valor com rótulo, ex.: "Telefone (11) ...").
+        # Um nome que aparece dentro do e-mail confirmado NÃO é duplicata.
+        if any(
+            trecho and (trecho == confirmado or confirmado in trecho)
+            for confirmado in ja_confirmados
+        ):
+            continue
         itens.append(
             {
                 "dado": sugestao["trecho"],
@@ -316,7 +341,7 @@ def analisar(arquivo: UploadFile = File(...)):
     if IA_CONTEXTO:
         logger.info("solicitando sugestoes contextuais...")
         inicio_ia = time.perf_counter()
-        sugestoes = _itens_contexto(texto)
+        sugestoes = _itens_contexto(texto, relatorio.itens)
         itens.extend(sugestoes)
         logger.info(
             "sugestoes contextuais=%d em %.0f ms",

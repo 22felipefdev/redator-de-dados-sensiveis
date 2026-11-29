@@ -13,11 +13,37 @@ PADRAO_EMAIL_ROTULADO = re.compile(
 # O OCR troca '@' por '(D', '(dD', 'D', 'Q', '©', entre outros. O escopo
 # (?-i:...) impede que IGNORECASE transforme qualquer letra em artefato, e o
 # lookbehind evita que a última letra do local seja engolida (xnovaisQD...).
-PADRAO_EMAIL_RUIDOSO = re.compile(
-    r"(?<![\w.+-])([A-Z0-9._%+-]+)(?<![DQd])"
+ARTEFATO_ARROBA = (
     r"[ \t]*(?:\([ \t]*(?:D|a){1,2}[ \t]*\)?"
     r"|(?-i:QD|DQ|[DQd]{1,2})|[©®])[ \t]*"
-    r"([A-Z0-9-]+(?:\.[A-Z0-9-]+)*\.[A-Z]{2,})(?![\w.-])",
+)
+PADRAO_EMAIL_RUIDOSO = re.compile(
+    r"(?<![\w.+-])([A-Z0-9._%+-]+)(?<![DQd])"
+    + ARTEFATO_ARROBA
+    + r"([A-Z0-9-]+(?:\.[A-Z0-9-]+)*\.[A-Z]{2,})(?![\w.-])",
+    re.IGNORECASE,
+)
+# Quebra física no meio do domínio: o pdfplumber devolve "\n" e, quando o
+# glifo não tem mapeamento, "(cid:10)". Aceita mais de um marcador seguido
+# (linha em branco entre os pedaços). Só reúne quando o resultado é um e-mail
+# completo e a metade esquerda AINDA NÃO era um e-mail válido — isso evita
+# colar um endereço já completo ao ".com" da linha seguinte.
+QUEBRA_LINHA = r"(?:\r?\n|\(cid:10\))(?:[ \t]|\r?\n|\(cid:10\))*"
+# Aqui o '@' legítimo também entra: a quebra pode vir depois dele ou depois de
+# um artefato de OCR, como no e-mail ruidoso já tratado acima.
+SEPARADOR_LOCAL_DOMINIO = (
+    r"[ \t]*(?:@|\([ \t]*(?:D|d|a){1,2}[ \t]*\)?"
+    r"|(?-i:QD|DQ|[DQd]{1,2})|[©®])[ \t]*"
+)
+PADRAO_EMAIL_QUEBRADO = re.compile(
+    r"(?<![\w.+-])(?P<local>[A-Z0-9._%+-]+)(?<![DQd])"
+    + SEPARADOR_LOCAL_DOMINIO
+    + r"(?P<dominio>[A-Z0-9-]+(?:\.[A-Z0-9-]+)*)"
+    # Em PDFs com colunas, outro campo ("Idade 34") pode ficar entre o
+    # fragmento do domínio e a quebra. O ruído é curto e nunca contém '@'.
+    + r"(?:[ \t]+(?P<ruido>[^\n@]{1,40}))?"
+    + r"(?P<quebra>" + QUEBRA_LINHA + r")"
+    + r"(?P<continuacao>[A-Z0-9-]+(?:\.[A-Z0-9-]+)*\.[A-Z]{2,})(?![\w.-])",
     re.IGNORECASE,
 )
 # Aceita o formato canônico (123.456.789-09), os 11 dígitos colados (OCR que
@@ -56,7 +82,7 @@ PADRAO_TELEFONE = re.compile(
     r"\b(?:telefone|celular|f[oô]ne|whatsapp|tel)\b[ \t.]*[:#=\-]?[ \t]*"
     r"(?P<com_rotulo>(?:\+?55[ \t.-]*)?"
     r"(?:\([ \t]*[1-9][1-9][ \t]*\)|[1-9][1-9])[ \t.-]*"
-    r"[0-9]{4,5}[ \t.-]*[0-9]{4})"
+    r"[0-9]{3,5}[ \t.-]*[0-9]{4,6})"
     r"|"
     r"(?P<sem_rotulo>(?:\+?55[ \t.-]*)?"
     r"(?:\([ \t]*[1-9][1-9][ \t]*\)[ \t.-]*[9]?[0-9]{4}[ \t.-]?[0-9]{4}"
@@ -315,6 +341,37 @@ def extrair_emails_reparados(texto: str) -> list[dict]:
         })
     return achados
 
+
+def extrair_emails_quebrados(texto: str) -> list[dict]:
+    """Reúne e-mails partidos em duas linhas, preservando os pedaços brutos.
+
+    'valor' é o endereço completo (usado na confirmação e na escolha).
+    'original' são só as partes do e-mail, com a quebra original: o ruído de
+    outra coluna entre elas fica de fora para não censurar campo alheio.
+    """
+    achados = []
+    for m in PADRAO_EMAIL_QUEBRADO.finditer(texto):
+        local = m.group("local")
+        dominio = m.group("dominio")
+        continuacao = m.group("continuacao")
+        valor = f"{local}@{dominio}{continuacao}"
+        if PADRAO_EMAIL.fullmatch(valor) is None:
+            continue
+        if PADRAO_EMAIL.fullmatch(f"{local}@{dominio}") is not None:
+            continue
+        separador = texto[m.end("local"):m.start("dominio")]
+        achados.append({
+            "valor": valor,
+            "original": (
+                local + separador + dominio
+                + m.group("quebra") + continuacao
+            ),
+            "inicio": m.start(),
+            "fim": m.end(),
+        })
+    return list({achado["valor"]: achado for achado in achados}.values())
+
+
 def extrair_numeros_oficio(texto: str) -> list[str]:
     numeros = PADRAO_OFICIO.findall(texto)
     return list(dict.fromkeys(numero.strip() for numero in numeros))
@@ -379,6 +436,7 @@ def extrair_evidencias(texto: str):
     return {
         "emails": extrair_emails(texto),
         "emails_reparados": extrair_emails_reparados(texto),
+        "emails_quebrados": extrair_emails_quebrados(texto),
         "cartoes_credito_validados": extrair_cartoes_validos(texto),
         "numeros_de_oficio": extrair_numeros_oficio(texto),
         "cpfs_validos": extrair_cpfs_validos(texto),

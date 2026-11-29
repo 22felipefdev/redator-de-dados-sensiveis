@@ -258,7 +258,13 @@ function comunDoItem(item: ItemApi, id: string, caixas: Caixa[], pagina: number)
 
 export function detectarComApi(itens: ItemApi[], indices: IndicePagina[]): Dado[] {
     return itens.map((item, i) => {
-        const candidatos = [item.original, item.dado].filter((valor): valor is string => Boolean(valor));
+        // Um e-mail partido pode ter outro campo entre os pedaços ("Idade 34").
+        // Buscar cada parte separadamente evita marcar só metade do valor; as
+        // partes vêm de `original`, que o servidor já limitou ao dado real.
+        const candidatos = [item.original, item.dado]
+            .filter((valor): valor is string => Boolean(valor))
+            .flatMap((valor) => valor.split(/\r?\n|\(cid:10\)/))
+            .filter((valor) => valor.trim().length > 0);
         const caixas: Caixa[] = [];
         for (const indice of indices) {
             for (const candidato of candidatos) {

@@ -9,7 +9,12 @@ from PIL import Image, ImageDraw, ImageOps
 
 from detector import identificar_dados_sensiveis
 from presidio_detector import analisar_texto
-from regex_parser import extrair_evidencias
+from regex_parser import QUEBRA_LINHA, extrair_evidencias
+
+
+RESOLUCAO_DPI = 300
+# Margem do retângulo preto (~2 pt), equivalente à anterior de 4 px a 144 DPI.
+MARGEM_PX = round(2 * RESOLUCAO_DPI / 72)
 
 
 class CensuraNaoVerificadaError(ValueError):
@@ -119,6 +124,37 @@ def _palavras_ocr(imagem: Image.Image) -> list[dict]:
     return palavras
 
 
+def _palavras_nativas(
+    pagina, resolucao: int = RESOLUCAO_DPI
+) -> list[dict]:
+    """Palavras do texto nativo do PDF, já na escala do raster.
+
+    O OCR troca '@' por letras e pode inserir caracteres (ex.:
+    ``mariana.almeidaQiexamepl``). Quando o PDF traz texto nativo, as caixas
+    exatas vêm dele. A chave de linha tem outro formato das usadas pelo OCR
+    para que as duas origens nunca sejam concatenadas na mesma linha.
+    """
+    fator = resolucao / 72
+    palavras = []
+    for item in pagina.extract_words():
+        texto = (item.get("text") or "").strip()
+        if not texto:
+            continue
+        esquerda = float(item["x0"]) * fator
+        topo = float(item["top"]) * fator
+        direita = float(item["x1"]) * fator
+        baixo = float(item["bottom"]) * fator
+        palavras.append({
+            "texto": texto,
+            "x": round(esquerda),
+            "y": round(topo),
+            "largura": round(direita - esquerda),
+            "altura": round(baixo - topo),
+            "linha": ("nativo", round(float(item["top"]), 1)),
+        })
+    return palavras
+
+
 def _sobrou(texto_final: str, alvos: list[set[str]], literais: set[str]) -> bool:
     """A escolha do cliente ainda aparece no texto final?
 
@@ -153,8 +189,11 @@ def _verificar_raster(
         )
 
 
-def _caixas_correspondentes(palavras: list[dict], alvo: str) -> list[tuple[int, int, int, int]]:
-    normalizado = _normalizar(alvo)
+def _caixas_de_linha(
+    palavras: list[dict], trecho: str
+) -> list[tuple[int, int, int, int]]:
+    """Caixas de um trecho que cabe em uma única linha do OCR."""
+    normalizado = _normalizar(trecho)
     if not normalizado:
         return []
 
@@ -179,6 +218,30 @@ def _caixas_correspondentes(palavras: list[dict], alvo: str) -> list[tuple[int, 
                 break
             if not normalizado.startswith(acumulado):
                 break
+    return caixas
+
+
+def _caixas_correspondentes(
+    palavras: list[dict], alvo: str
+) -> list[tuple[int, int, int, int]]:
+    """Localiza um alvo, inclusive quando a quebra o partiu em duas linhas.
+
+    Cada segmento precisa ser encontrado. Se faltar algum, o alvo inteiro é
+    considerado não localizado e a censura falha fechada, em vez de deixar
+    metade do dado visível no arquivo.
+    """
+    segmentos = [
+        parte for parte in re.split(QUEBRA_LINHA, alvo) if parte.strip()
+    ]
+    if len(segmentos) <= 1:
+        return _caixas_de_linha(palavras, alvo)
+
+    caixas = []
+    for segmento in segmentos:
+        encontradas = _caixas_de_linha(palavras, segmento)
+        if not encontradas:
+            return []
+        caixas.extend(encontradas)
     return caixas
 
 
@@ -214,11 +277,6 @@ def censurar_imagem(conteudo: bytes, texto: str, itens: list[dict]) -> bytes:
         saida = io.BytesIO()
         imagem.save(saida, format="PNG")
         return saida.getvalue()
-
-
-RESOLUCAO_DPI = 300
-# Margem do retângulo preto (~2 pt), equivalente à anterior de 4 px a 144 DPI.
-MARGEM_PX = round(2 * RESOLUCAO_DPI / 72)
 
 
 def _inserir_raster(saida: pikepdf.Pdf, imagem: Image.Image) -> None:
@@ -271,7 +329,9 @@ def censurar_pdf(conteudo: bytes, texto: str, itens: list[dict]) -> bytes:
             imagem = (
                 pagina.to_image(resolution=RESOLUCAO_DPI).original.convert("RGB")
             )
-            palavras = _palavras_ocr(imagem)
+            # Texto nativo primeiro: o OCR pode corromper '@' e letras, mas as
+            # caixas do PDF são exatas. Páginas digitalizadas não têm nativo.
+            palavras = _palavras_nativas(pagina) + _palavras_ocr(imagem)
             caixas_alvos = []
             pagina_marcada = False
             for numero, alternativas in enumerate(alvos):
