@@ -2231,6 +2231,66 @@ class TesteVerificacaoDePaginaEscaneada(unittest.TestCase):
                 censura.censurar_pdf(self.pdf, self.texto, self.itens)
 
 
+class TesteOcorrenciasPorPagina(unittest.TestCase):
+    """Toda ocorrência vista na página precisa de caixa, inclusive no scan."""
+
+    def setUp(self):
+        imagem = Image.new("RGB", (900, 216), "white")
+        ImageDraw.Draw(imagem).text(
+            (30, 70), "CPF: 678.085.841-26", fill="black"
+        )
+        self.pdf = pdf_dois_scans(imagem)
+        self.cpf = "678.085.841-26"
+        # É o que o extrator produziu: as duas páginas têm o mesmo dado.
+        self.texto = (
+            f"[Página 1]\nCPF: {self.cpf}\n\n[Página 2]\nCPF: {self.cpf}"
+        )
+        self.itens = [
+            {"dado": self.cpf, "tipo": "CPF", "modo": "remover"}
+        ]
+
+    def test_ocorrencia_sem_caixa_na_pagina_copiada_falha_fechado(self):
+        # A página 2 tem o dado no texto extraído, mas o OCR local não o viu:
+        # copiá-la silenciosamente deixaria o dado intacto no arquivo de saída.
+        original_palavras = censura._palavras_ocr
+        original_texto = pytesseract.image_to_string
+        chamadas = []
+
+        def palavras(imagem):
+            chamadas.append(imagem)
+            if len(chamadas) == 2:
+                return [_palavra_ocr("rodape", 30, 180, 100, 20, (0, 0, 0))]
+            return original_palavras(imagem)
+
+        def texto(imagem, *argumentos, **palavras_chave):
+            # Depois da segunda leitura de palavras, é a verificação da página 2.
+            if len(chamadas) >= 2:
+                return "rodape"
+            return original_texto(imagem, *argumentos, **palavras_chave)
+
+        with (
+            patch.object(censura, "_palavras_ocr", side_effect=palavras),
+            patch.object(pytesseract, "image_to_string", side_effect=texto),
+        ):
+            with self.assertRaises(censura.CensuraNaoVerificadaError):
+                censura.censurar_pdf(self.pdf, self.texto, self.itens)
+
+    def test_verificacao_e_por_pagina_e_nomeia_a_pagina(self):
+        original = censura._palavras_ocr
+        chamadas = []
+
+        def palavras(imagem):
+            chamadas.append(imagem)
+            if len(chamadas) == 2:
+                return [_palavra_ocr("CPF:", 30, 70, 100, 20, (0, 0, 0))]
+            return original(imagem)
+
+        with patch.object(censura, "_palavras_ocr", side_effect=palavras):
+            with self.assertRaises(censura.CensuraNaoVerificadaError) as contexto:
+                censura.censurar_pdf(self.pdf, self.texto, self.itens)
+        self.assertIn("Página 2", str(contexto.exception))
+
+
 class TesteMetricaDeLog(unittest.TestCase):
     def test_contagem_nao_e_numero_de_chaves(self):
         evidencias = {

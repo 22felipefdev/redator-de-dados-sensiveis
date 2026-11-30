@@ -211,6 +211,87 @@ def _pagina_em_branco(imagem: Image.Image) -> bool:
     return ImageOps.grayscale(imagem).getextrema()[0] >= 250
 
 
+_MARCADOR_PAGINA = re.compile(r"\[Página (\d+)\]\s*\n")
+
+
+def _textos_por_pagina(texto: str) -> dict[int, str]:
+    """Separa o texto extraído pelos marcadores `[Página N]` do OCR."""
+    marcadores = list(_MARCADOR_PAGINA.finditer(texto))
+    paginas = {}
+    for indice, marcador in enumerate(marcadores):
+        fim = (
+            marcadores[indice + 1].start()
+            if indice + 1 < len(marcadores)
+            else len(texto)
+        )
+        paginas[int(marcador.group(1))] = texto[marcador.end():fim]
+    return paginas
+
+
+def _linhas_das_palavras(palavras: list[dict]) -> str:
+    """Reconstrói as linhas lidas, para contar como o OCR as enxergou."""
+    linhas: dict[tuple, list[str]] = {}
+    for palavra in palavras:
+        linhas.setdefault(palavra["linha"], []).append(palavra["texto"])
+    return "\n".join("".join(textos) for textos in linhas.values())
+
+
+def _ocorrencias(texto: str, alternativas) -> int:
+    """Maior número de ocorrências completas de uma variante do alvo.
+
+    Linhas são contadas separadamente: um trecho partido só conta quando todos
+    os segmentos aparecem. Variantes do mesmo valor nunca são somadas, para
+    que a forma crua e a formatada não infligem a exigência de caixas.
+    """
+    linhas = [_normalizar(linha) for linha in re.split(QUEBRA_LINHA, texto)]
+    melhor = 0
+    for alternativa in alternativas:
+        segmentos = [
+            parte for parte in re.split(QUEBRA_LINHA, alternativa) if parte.strip()
+        ]
+        if not segmentos:
+            continue
+        contagens = [
+            sum(linha.count(_normalizar(segmento)) for linha in linhas)
+            for segmento in segmentos
+        ]
+        melhor = max(melhor, min(contagens))
+    return melhor
+
+
+def _segmentos_por_ocorrencia(alternativas) -> int:
+    """Quantas caixas uma ocorrência ocupa quando a quebra divide linhas."""
+    return max(
+        1,
+        max(
+            (
+                len([p for p in re.split(QUEBRA_LINHA, a) if p.strip()])
+                for a in alternativas
+            ),
+            default=1,
+        ),
+    )
+
+
+def _exigir_ocorrencias_com_caixa(
+    numero_pagina: int,
+    fontes: list[str],
+    alvos: list[set[str]],
+    caixas_alvos: list[list[tuple[int, int, int, int]]],
+) -> None:
+    """Falha fechado quando a página mostra mais ocorrências do que caixas."""
+    for numero, alternativas in enumerate(alvos):
+        por_ocorrencia = _segmentos_por_ocorrencia(alternativas)
+        vistas = max(
+            (_ocorrencias(fonte, alternativas) for fonte in fontes), default=0
+        )
+        if vistas * por_ocorrencia > len(caixas_alvos[numero]):
+            raise CensuraNaoVerificadaError(
+                f"Página {numero_pagina}: há ocorrências do item selecionado "
+                "sem caixa correspondente."
+            )
+
+
 def _caixas_de_linha(
     palavras: list[dict], trecho: str
 ) -> list[tuple[int, int, int, int]]:
@@ -570,6 +651,7 @@ def censurar_pdf(conteudo: bytes, texto: str, itens: list[dict]) -> bytes:
         raise CensuraNaoVerificadaError(
             "Nenhum dado selecionado para censurar."
         )
+    textos_por_pagina = _textos_por_pagina(texto)
 
     with (
         pdfplumber.open(io.BytesIO(conteudo)) as origem_pdf,
@@ -587,6 +669,7 @@ def censurar_pdf(conteudo: bytes, texto: str, itens: list[dict]) -> bytes:
             )
             # Texto nativo primeiro: o OCR pode corromper '@' e letras, mas as
             # caixas do PDF são exatas. Páginas digitalizadas não têm nativo.
+            texto_nativo = pagina.extract_text() or ""
             palavras_nativas = _palavras_nativas(pagina)
             palavras_ocr = _palavras_ocr(imagem)
             palavras = palavras_nativas + palavras_ocr
@@ -603,6 +686,20 @@ def censurar_pdf(conteudo: bytes, texto: str, itens: list[dict]) -> bytes:
                     encontrados[numero] = True
                     pagina_marcada = True
 
+            # O texto extraído, o nativo e as palavras do OCR são fontes
+            # independentes: se alguma vir mais ocorrências do que caixas,
+            # a página copiada estaria deixando dado intacto na saída.
+            _exigir_ocorrencias_com_caixa(
+                indice + 1,
+                [
+                    textos_por_pagina.get(indice + 1, ""),
+                    texto_nativo,
+                    _linhas_das_palavras(palavras_ocr),
+                ],
+                alvos,
+                caixas_alvos,
+            )
+
             if not pagina_marcada:
                 # Página sem alvo: cópia direta, com o texto original intacto.
                 # O texto nativo é exato, mas páginas escaneadas só são provadas
@@ -617,7 +714,9 @@ def censurar_pdf(conteudo: bytes, texto: str, itens: list[dict]) -> bytes:
                     raise CensuraNaoVerificadaError(
                         "Uma página escaneada não pôde ser verificada."
                     )
-                texto_pagina = pagina.extract_text() or ""
+                texto_pagina = "\n".join(
+                    [texto_nativo, _linhas_das_palavras(palavras_ocr)]
+                )
                 if pagina.images:
                     texto_pagina += "\n" + chamar_tesseract(
                         pytesseract.image_to_string,
@@ -648,12 +747,14 @@ def censurar_pdf(conteudo: bytes, texto: str, itens: list[dict]) -> bytes:
             raise CensuraNaoVerificadaError(
                 "Um item selecionado não pôde ser localizado no PDF."
             )
-        # O texto nativo das páginas copiadas entra na prova: se um item da
-        # seleção sobreviver lá, a verificação falha e nada é devolvido.
-        if _sobrou("\n".join(textos_verificacao), alvos, literais):
-            raise CensuraNaoVerificadaError(
-                "A verificação final ainda encontrou dados sensíveis."
-            )
+        # Cada página de saída é verificada isoladamente. Um alvo que sobrou
+        # em qualquer página barra o arquivo inteiro e nomeia a página.
+        for numero, texto_verificado in enumerate(textos_verificacao, start=1):
+            if _sobrou(texto_verificado, alvos, literais):
+                raise CensuraNaoVerificadaError(
+                    f"Página {numero}: a verificação final ainda encontrou "
+                    "dados sensíveis."
+                )
 
         _limpar_pdf(saida)
         buffer = io.BytesIO()
