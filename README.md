@@ -207,6 +207,7 @@ O OCR do Tesseract é protegido contra documentos grandes ou travados:
 - `.github/workflows/codeql.yml`: CodeQL em Python e JavaScript/TypeScript com `build-mode: none` (linguagens interpretadas) e envio dos resultados ao Code Scanning (`security-events: write`).
 - `.github/workflows/release.yml`: publica `ghcr.io/<owner>/<repo>/api:*` e `/web:*`, gera SBOM SPDX com Syft, assina e atesta com cosign keyless, verifica por digest e publica os digests como artefatos.
 - Nenhuma PII é gravada em disco pela API; o cache de OCR é em memória.
+- `.env` e `.idea/` estão no `.gitignore` da raiz: o segundo evita que configurações locais da IDE entrem no repositório (antes só o `workspace.xml` era ignorado, dentro da própria pasta).
 - O `Content-Disposition` das respostas não usa o nome cru do cliente: caminhos, caracteres de controle, aspas e `;` são removidos, o nome é limitado e enviado como `filename=` ASCII mais `filename*=UTF-8''...` (RFC 5987).
 - O Nginx não anuncia a versão (`server_tokens off`), envia CSP, `nosniff`, `X-Frame-Options`, `Referrer-Policy` e `Permissions-Policy` com `always`, e limita requisições por IP (`api`: 10 r/s, burst 20; estáticos: 30 r/s, burst 60; excesso retorna `429`). Não há HSTS: o container escuta HTTP e o cabeçalho deve ser definido na camada TLS que termina a conexão.
 

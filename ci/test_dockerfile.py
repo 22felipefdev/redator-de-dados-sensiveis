@@ -98,5 +98,18 @@ class TesteComposeDeProducao(unittest.TestCase):
         self.assertTrue(portas[0].endswith(":8080"))
 
 
+class TesteGitignore(unittest.TestCase):
+    def test_idea_e_env_estao_ignorados_na_raiz(self):
+        linhas = (RAIZ / ".gitignore").read_text(encoding="utf-8").splitlines()
+        entradas = {
+            linha.strip()
+            for linha in linhas
+            if linha.strip() and not linha.strip().startswith("#")
+        }
+        for entrada in (".idea/", ".env"):
+            with self.subTest(entrada=entrada):
+                self.assertIn(entrada, entradas)
+
+
 if __name__ == "__main__":
     unittest.main()
