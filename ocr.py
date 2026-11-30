@@ -81,15 +81,24 @@ def _ocr_imagem(imagem, idioma="por"):
     if executavel:
         pytesseract.pytesseract.tesseract_cmd = executavel
 
+    # O parâmetro `timeout` pode não existir em versões mais antigas do
+    # pytesseract. Tenta com o prazo primeiro; se o ambiente não suportar,
+    # roda sem ele (o worker ainda está protegido pelo TEMPO_TOTAL da API).
+    def _chamar_funcao(funcao, *args, **kwargs):
+        try:
+            return funcao(*args, **kwargs, timeout=TESSERACT_TIMEOUT)
+        except TypeError:
+            return funcao(*args, **kwargs)
+
     try:
         candidatos = []
         for psm in (3, 11):
-            dados = pytesseract.image_to_data(
+            dados = _chamar_funcao(
+                pytesseract.image_to_data,
                 imagem,
                 lang=idioma,
                 config=f"--oem 3 --psm {psm}",
                 output_type=pytesseract.Output.DICT,
-                timeout=TESSERACT_TIMEOUT,
             )
             palavras = [
                 (texto or "").strip()
