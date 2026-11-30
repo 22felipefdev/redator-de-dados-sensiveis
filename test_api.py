@@ -38,7 +38,14 @@ from regex_parser import (
     validar_cnpj,
 )
 
-cliente = TestClient(app)
+# Credencial fictícia: os testes exercitam a API como o proxy de desenvolvimento
+# fará, sem ler .env nem expor segredo real no repositório.
+TOKEN_TESTE = "token-local-de-teste"
+os.environ["AUTH_TOKEN_ANALISAR"] = TOKEN_TESTE
+os.environ["AUTH_TOKEN_CENSURAR"] = TOKEN_TESTE
+os.environ["AUTH_TOKEN_AUDITAR"] = TOKEN_TESTE
+cliente = TestClient(app, headers={"Authorization": f"Bearer {TOKEN_TESTE}"})
+cliente_sem_auth = TestClient(app)
 
 
 def ocr_normalizado(imagem: Image.Image) -> str:
@@ -271,6 +278,50 @@ def pdf_digitalizado_com_rodape(imagem: Image.Image, rodape: str) -> bytes:
         buffer = io.BytesIO()
         documento.save(buffer, compress_streams=True)
     return buffer.getvalue()
+
+
+class TesteAutenticacao(unittest.TestCase):
+    """B1: nenhuma rota de documento aceita anônimo; saúde continua pública."""
+
+    def _arquivo(self):
+        return {"arquivo": ("auth.txt", b"CPF 529.982.247-25", "text/plain")}
+
+    def test_analisar_sem_credencial_e_negado(self):
+        resposta = cliente_sem_auth.post("/api/analisar", files=self._arquivo())
+        self.assertEqual(resposta.status_code, 401)
+        self.assertEqual(resposta.headers.get("WWW-Authenticate"), "Bearer")
+
+    def test_analisar_com_credencial_invalida_e_negado(self):
+        resposta = cliente_sem_auth.post(
+            "/api/analisar",
+            files=self._arquivo(),
+            headers={"Authorization": "Bearer errada"},
+        )
+        self.assertEqual(resposta.status_code, 401)
+
+    def test_censurar_sem_credencial_e_negado(self):
+        resposta = cliente_sem_auth.post(
+            "/api/censurar",
+            files={"arquivo": ("auth.txt", b"texto", "text/plain")},
+        )
+        self.assertEqual(resposta.status_code, 401)
+
+    def test_analisar_com_credencial_valida_e_aceito(self):
+        resposta = cliente.post("/api/analisar", files=self._arquivo())
+        self.assertEqual(resposta.status_code, 200)
+
+    def test_saude_continua_publico(self):
+        self.assertEqual(cliente_sem_auth.get("/api/saude").status_code, 200)
+
+    def test_sem_configuracao_de_token_falha_fechado(self):
+        vazio = {
+            "AUTH_TOKEN_ANALISAR": "",
+            "AUTH_TOKEN_CENSURAR": "",
+            "AUTH_TOKEN_AUDITAR": "",
+        }
+        with patch.dict(os.environ, vazio):
+            resposta = cliente_sem_auth.post("/api/analisar", files=self._arquivo())
+        self.assertEqual(resposta.status_code, 503)
 
 
 class TesteExtracaoDeTexto(unittest.TestCase):

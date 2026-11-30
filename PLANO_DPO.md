@@ -61,7 +61,7 @@ Cada passo abaixo tem **critério de aceite** que pode ser verificado por teste,
 | B5 | Tornar a saída rastreável | Cada resposta de censura recebe `id` de correlação; a trilha permite reconstruir a decisão sem expor o dado | Exemplo de resposta + evento de auditoria associado |
 | B6 | Proteger a trilha contra alteração | Eventos append-only, hash encadeado ou storage imutável, controle de acesso separado para `auditar` | Revisão de storage + política de retenção |
 
-**Status atual:** B1/B2 não implementados; B3/B4/B5/B6 pendentes. Esta fase é **bloqueadora** para “uso empresarial irrestrito”; para piloto controlado, pode ser substituída por controle de acesso na rede + registro manual, desde que o DPO aceite.
+**Status atual:** B1 implementado com credencial interna injetada pelos proxies e falha fechada; B2 não implementado; B3/B4/B5/B6 pendentes. Esta fase é **bloqueadora** para “uso empresarial irrestrito”; para piloto controlado, pode ser substituída por controle de acesso na rede + registro manual, desde que o DPO aceite.
 
 > Nota de privacidade: o sistema já evita devolver o texto bruto na resposta e evita expor fornecedor/modelo/chave. A auditoria proposta preserva essa propriedade.
 

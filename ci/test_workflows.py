@@ -108,7 +108,7 @@ class TesteWorkflows(unittest.TestCase):
 
 class TesteConfiguracaoDoProxy(unittest.TestCase):
     def test_nginx_api_limita_corpo_e_timeout_do_ocr(self):
-        conteudo = (RAIZ / "web" / "nginx.conf").read_text(encoding="utf-8")
+        conteudo = (RAIZ / "web" / "nginx.conf.template").read_text(encoding="utf-8")
         inicio = conteudo.index("location /api/ {")
         fim = conteudo.index("\n    }", inicio)
         bloco = conteudo[inicio:fim]
@@ -123,7 +123,7 @@ class TesteConfiguracaoDoProxy(unittest.TestCase):
     def test_nginx_config_estruturalmente_valida(self):
         # O daemon nginx não roda no CI de testes unitários; ao menos garante
         # chaves balanceadas e toda diretiva terminada por ponto e vírgula.
-        conteudo = (RAIZ / "web" / "nginx.conf").read_text(encoding="utf-8")
+        conteudo = (RAIZ / "web" / "nginx.conf.template").read_text(encoding="utf-8")
         profundidade = 0
         for linha in conteudo.splitlines():
             linha = linha.strip()
@@ -139,7 +139,7 @@ class TesteConfiguracaoDoProxy(unittest.TestCase):
         self.assertEqual(profundidade, 0)
 
     def test_nginx_exige_tls_e_hsts(self):
-        conteudo = (RAIZ / "web" / "nginx.conf").read_text(encoding="utf-8")
+        conteudo = (RAIZ / "web" / "nginx.conf.template").read_text(encoding="utf-8")
         for trecho in (
             "listen 8080;",
             "return 301 https://$host$request_uri;",
@@ -153,7 +153,7 @@ class TesteConfiguracaoDoProxy(unittest.TestCase):
                 self.assertIn(trecho, conteudo)
 
     def test_nginx_oculta_versao_e_adiciona_headers_de_seguranca(self):
-        conteudo = (RAIZ / "web" / "nginx.conf").read_text(encoding="utf-8")
+        conteudo = (RAIZ / "web" / "nginx.conf.template").read_text(encoding="utf-8")
         self.assertIn("server_tokens off;", conteudo)
         for trecho in (
             'add_header X-Content-Type-Options "nosniff" always;',
@@ -168,7 +168,7 @@ class TesteConfiguracaoDoProxy(unittest.TestCase):
                 self.assertIn(trecho, conteudo)
 
     def test_nginx_limita_requisicoes_por_ip(self):
-        conteudo = (RAIZ / "web" / "nginx.conf").read_text(encoding="utf-8")
+        conteudo = (RAIZ / "web" / "nginx.conf.template").read_text(encoding="utf-8")
         for zona in (
             "limit_req_zone $binary_remote_addr zone=api:10m rate=10r/s;",
             "limit_req_zone $binary_remote_addr zone=geral:10m rate=30r/s;",
@@ -189,6 +189,23 @@ class TesteConfiguracaoDoProxy(unittest.TestCase):
         )
         self.assertIn("resposta.status === 413", conteudo)
         self.assertIn("limite de 20 MB", conteudo)
+
+
+    def test_vite_injeta_credencial_sem_vazar_ao_navegador(self):
+        conteudo = (RAIZ / "web" / "vite.config.ts").read_text(encoding="utf-8")
+        self.assertIn("process.env.API_AUTH_TOKEN", conteudo)
+        self.assertIn("setHeader('Authorization'", conteudo)
+        self.assertNotIn("VITE_API_AUTH_TOKEN", conteudo)
+
+    def test_nginx_template_injeta_credencial_do_proxy(self):
+        modelo = (RAIZ / "web" / "nginx.conf.template").read_text(encoding="utf-8")
+        self.assertIn(
+            'proxy_set_header Authorization "Bearer ${API_AUTH_TOKEN}";', modelo
+        )
+        entrypoint = (RAIZ / "web" / "entrypoint.sh").read_text(encoding="utf-8")
+        self.assertIn("envsubst", entrypoint)
+        dockerfile = (RAIZ / "web" / "Dockerfile.prod").read_text(encoding="utf-8")
+        self.assertIn("/usr/local/bin/entrypoint.sh", dockerfile)
 
 
 if __name__ == "__main__":

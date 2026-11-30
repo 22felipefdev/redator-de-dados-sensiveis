@@ -123,6 +123,17 @@ class TesteComposeDeProducao(unittest.TestCase):
         )
 
 
+    def test_proxies_injetam_a_mesma_credencial_da_api(self):
+        arquivos = ("docker-compose.yml", "docker-compose.prod.yml")
+        for nome in arquivos:
+            compose = yaml.safe_load((RAIZ / nome).read_text(encoding="utf-8"))
+            with self.subTest(compose=nome):
+                api = compose["services"]["api"]["environment"]
+                web = compose["services"]["web"]["environment"]
+                self.assertIn("AUTH_TOKEN_ANALISAR", api)
+                self.assertEqual(api["AUTH_TOKEN_ANALISAR"], web["API_AUTH_TOKEN"])
+
+
 class TesteGitignore(unittest.TestCase):
     def test_idea_e_env_estao_ignorados_na_raiz(self):
         linhas = (RAIZ / ".gitignore").read_text(encoding="utf-8").splitlines()

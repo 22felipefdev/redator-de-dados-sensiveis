@@ -52,17 +52,18 @@ docker compose up -d --build
 
 | Serviço | Endereço | Observação |
 | --- | --- | --- |
-| API | http://localhost:8000 | `/api/saude` e `/api/analisar` |
-| Front | http://localhost:5173 | proxy `/api` → `http://api:8000` |
+| API | http://localhost:8000 | `/api/saude` público; `/api/analisar` e `/api/censurar` exigem `Authorization: Bearer` |
+| Front | http://localhost:5173 | proxy `/api` → `http://api:8000`, com token injetado no servidor |
 
 Produção, sem recarga de código e com rootfs somente leitura:
 
 ```bash
+API_AUTH_TOKEN="token-fornecido-fora-do-repo" \
 HTTP_PORT=8081 WEB_PORT=5174 \
 TLS_CERT_DIR=/caminho/para/certificados docker compose -f docker-compose.prod.yml up -d --build
 ```
 
-O diretório informado em `TLS_CERT_DIR` precisa conter `fullchain.pem` e `privkey.pem` legíveis pelo usuário `101` do container; nenhum certificado entra no repositório. O Nginx redireciona `HTTP_PORT` para HTTPS em `WEB_PORT`, aplica TLS 1.2/1.3, HSTS, limite de corpo, rate limit e headers de segurança. A API **não publica porta no host**: só o Nginx a alcança na rede interna do Compose, e o compose de release não reintroduz essa publicação.
+O diretório informado em `TLS_CERT_DIR` precisa conter `fullchain.pem` e `privkey.pem` legíveis pelo usuário `101` do container; nenhum certificado entra no repositório. `API_AUTH_TOKEN` é a credencial interna: o Vite a injeta no proxy de desenvolvimento e o Nginx a renderiza no container de produção. Ela nunca entra no bundle do navegador, e a API falha fechado se nenhum token estiver configurado. O Nginx redireciona `HTTP_PORT` para HTTPS em `WEB_PORT`, aplica TLS 1.2/1.3, HSTS, limite de corpo, rate limit e headers de segurança. A API **não publica porta no host**: só o Nginx a alcança na rede interna do Compose, e o compose de release não reintroduz essa publicação.
 
 Deploy por digest (os valores vêm dos artefatos `evidencias-api` e `evidencias-web` do Release):
 
@@ -219,6 +220,7 @@ O OCR do Tesseract é protegido contra documentos grandes ou travados:
 - `.github/workflows/codeql.yml`: CodeQL em Python e JavaScript/TypeScript com `build-mode: none` (linguagens interpretadas) e envio dos resultados ao Code Scanning (`security-events: write`).
 - `.github/workflows/release.yml`: publica `ghcr.io/<owner>/<repo>/api:*` e `/web:*`, gera SBOM SPDX com Syft, assina e atesta com cosign keyless, verifica por digest e publica os digests como artefatos.
 - A única PII em disco é o arquivo da própria requisição, em diretório `0700` com namespace por upload, apagado em sucesso/falha e limpo se o processo reiniciar. Não há cache entre requisições: OCR e sugestões contextuais são recalculados a cada upload, e respostas tardias da IA são descartadas.
+- `/api/analisar` e `/api/censurar` exigem `Authorization: Bearer`; o token é configurado fora do repositório e injetado pelo proxy (Vite no dev, Nginx renderizado por `envsubst` na produção). `/api/saude` continua público para o healthcheck. Sem token configurado, a API responde `503` em vez de liberar acesso.
 - `.env` e `.idea/` estão no `.gitignore` da raiz: o segundo evita que configurações locais da IDE entrem no repositório (antes só o `workspace.xml` era ignorado, dentro da própria pasta).
 - `.gitattributes` marca `.env*`, `.idea/` e `eval/` com `export-ignore`: mesmo que algum desses arquivos entre no índice, `git archive --format=zip` não os inclui no pacote compartilhado.
 - O `Content-Disposition` das respostas não usa o nome cru do cliente: caminhos, caracteres de controle, aspas e `;` são removidos, o nome é limitado e enviado como `filename=` ASCII mais `filename*=UTF-8''...` (RFC 5987).

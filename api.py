@@ -1,6 +1,7 @@
 """API HTTP do scanner. O OCR/Presidio continuam exatamente os mesmos."""
 import atexit
 import functools
+import hmac
 import json
 import logging
 import os
@@ -13,7 +14,7 @@ from contextlib import contextmanager
 from pathlib import Path
 from urllib.parse import quote, unquote
 
-from fastapi import FastAPI, File, Form, HTTPException, UploadFile
+from fastapi import Depends, FastAPI, File, Form, Header, HTTPException, UploadFile
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse, StreamingResponse
 from pydantic import BaseModel, Field
@@ -230,6 +231,46 @@ IA_CONTEXTO = os.getenv("IA_CONTEXTO", "0").strip().lower() in {
 
 
 MENSAGEM_INVALIDO = "Arquivo inválido ou formato não suportado."
+
+
+# B1: a credencial é injetada pelo proxy no cabeçalho; o navegador nunca a vê.
+def _tokens_autorizados() -> dict[str, set[str]]:
+    """Agrupa perfis por token; um mesmo valor pode servir a vários perfis."""
+    agrupados: dict[str, set[str]] = {}
+    for perfil in ("analisar", "censurar", "auditar"):
+        valor = os.getenv(f"AUTH_TOKEN_{perfil.upper()}", "").strip()
+        if valor:
+            agrupados.setdefault(valor, set()).add(perfil)
+    return agrupados
+
+
+def autenticar(authorization: str | None = Header(default=None)) -> str:
+    """Exige Bearer válido e falha fechado se a API não foi configurada."""
+    tokens = _tokens_autorizados()
+    if not tokens:
+        raise HTTPException(503, "Autenticação da API não configurada.")
+
+    esquema, separador, credencial = (authorization or "").partition(" ")
+    apresentada = credencial.strip() if separador and esquema.lower() == "bearer" else ""
+    if not apresentada:
+        raise HTTPException(
+            401,
+            "Credencial necessária.",
+            headers={"WWW-Authenticate": "Bearer"},
+        )
+
+    # Compara todos os tokens para não revelar por timing qual deles bateu.
+    correspondente = None
+    for esperada in tokens:
+        if hmac.compare_digest(apresentada, esperada):
+            correspondente = esperada
+    if correspondente is None:
+        raise HTTPException(
+            401,
+            "Credencial inválida.",
+            headers={"WWW-Authenticate": "Bearer"},
+        )
+    return correspondente
 
 
 def contar_evidencias(evidencias):
@@ -449,7 +490,10 @@ def saude():
 
 @app.post("/api/analisar", response_model=AnaliseResponse)
 @_com_prazo
-def analisar(arquivo: UploadFile = File(...)):
+def analisar(
+    arquivo: UploadFile = File(...),
+    _credencial: str = Depends(autenticar),
+):
     """Recebe o arquivo e devolve os itens confirmados por regex + Presidio."""
     # nome é só o basename: nunca usamos o caminho enviado pelo cliente.
     nome = Path(arquivo.filename or "").name
@@ -654,6 +698,7 @@ def censurar(
     itens: str | None = Form(None),
     perfil: str | None = Form(None),
     niveis: str | None = Form(None),
+    _credencial: str = Depends(autenticar),
 ):
     """Censura PDF e imagem só nos itens que o cliente selecionou.
 

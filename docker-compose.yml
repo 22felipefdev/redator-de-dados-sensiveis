@@ -9,6 +9,10 @@ services:
     restart: unless-stopped
     environment:
       PYTHONUNBUFFERED: "1"
+      # B1: o proxy injeta a mesma credencial; padrão apenas para desenvolvimento.
+      AUTH_TOKEN_ANALISAR: "${API_AUTH_TOKEN:-token-de-desenvolvimento}"
+      AUTH_TOKEN_CENSURAR: "${API_AUTH_TOKEN:-token-de-desenvolvimento}"
+      AUTH_TOKEN_AUDITAR: "${API_AUTH_TOKEN:-token-de-desenvolvimento}"
       # Laboratório de IA: desligado por padrão. A chave vem do .env da raiz
       # (interpolado pelo Compose), nunca do repositório.
       IA_CONTEXTO: "${IA_CONTEXTO:-0}"
@@ -46,6 +50,8 @@ services:
     build:
       context: ./web
     restart: unless-stopped
+    environment:
+      API_AUTH_TOKEN: "${API_AUTH_TOKEN:-token-de-desenvolvimento}"
     ports:
       - "5173:5173"
     depends_on:
