@@ -3,6 +3,8 @@ import ast
 import unittest
 from pathlib import Path
 
+import yaml
+
 RAIZ = Path(__file__).resolve().parent.parent
 
 
@@ -69,6 +71,31 @@ class TesteImagemDaApi(unittest.TestCase):
         for nome in sorted(_modulos_transitivos()):
             with self.subTest(modulo=nome):
                 self.assertIn(f"./{nome}.py:/app/{nome}.py:ro", conteudo)
+
+
+class TesteComposeDeProducao(unittest.TestCase):
+    def test_api_e_publicada_apenas_no_loopback(self):
+        compose = yaml.safe_load(
+            (RAIZ / "docker-compose.prod.yml").read_text(encoding="utf-8")
+        )
+        api = compose["services"]["api"]
+        self.assertNotIn("network_mode", api)
+        portas = api.get("ports", [])
+        self.assertEqual(len(portas), 1, "API deve ter uma única publicação")
+        porta = portas[0]
+        self.assertTrue(
+            porta.startswith("127.0.0.1:"),
+            f"API nao pode escutar em todas as interfaces: {porta}",
+        )
+        self.assertTrue(porta.endswith(":8000"))
+
+    def test_web_continua_publica_para_o_navegador(self):
+        compose = yaml.safe_load(
+            (RAIZ / "docker-compose.prod.yml").read_text(encoding="utf-8")
+        )
+        portas = compose["services"]["web"].get("ports", [])
+        self.assertEqual(len(portas), 1)
+        self.assertTrue(portas[0].endswith(":8080"))
 
 
 if __name__ == "__main__":

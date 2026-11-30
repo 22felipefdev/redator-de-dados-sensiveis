@@ -1,5 +1,8 @@
 # Produção: sem hot reload, sem volumes de código e rootfs somente leitura.
 # Uso: API_PORT=8001 WEB_PORT=5174 docker compose -f docker-compose.prod.yml up -d --build
+# A API escuta só no loopback: o acesso externo passa pelo Nginx do web, que
+# aplica limite de corpo, rate limit e headers de segurança. A porta é apenas
+# para diagnóstico local; remova o mapeamento se não precisar dela no host.
 
 services:
   api:
@@ -24,7 +27,7 @@ services:
       # Em produção real, substitua pelo domínio do front:
       # CORS_ORIGINS: "https://privacydocs.example.com"
     ports:
-      - "${API_PORT:-8000}:8000"
+      - "127.0.0.1:${API_PORT:-8000}:8000"
     deploy:
       resources:
         limits:

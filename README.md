@@ -55,6 +55,8 @@ Produção, sem recarga de código e com rootfs somente leitura:
 API_PORT=8001 WEB_PORT=5174 docker compose -f docker-compose.prod.yml up -d --build
 ```
 
+Nesse modo a API é publicada apenas em `127.0.0.1:${API_PORT}` (diagnóstico local); o acesso externo deve passar pelo Nginx do front, que aplica limite de corpo, rate limit e os headers de segurança. O compose de release não sobrescreve essa porta.
+
 Deploy por digest (os valores vêm dos artefatos `evidencias-api` e `evidencias-web` do Release):
 
 ```bash
