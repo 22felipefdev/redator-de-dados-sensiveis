@@ -163,10 +163,18 @@ export default function App() {
                     }
 
                     const indices = trechos.map((lista, indice) => indexarPagina(indice, lista));
+                    const itensApi = [
+                        ...resposta.itens,
+                        ...(resposta.revisar ?? []).map((item) => ({
+                            ...item,
+                            revisar: true,
+                            selecionar_por_padrao: false,
+                        })),
+                    ];
                     encontrados =
                         tipoDetectado === 'texto'
-                            ? itensParaTexto(resposta.itens)
-                            : detectarComApi(resposta.itens, indices);
+                            ? itensParaTexto(itensApi)
+                            : detectarComApi(itensApi, indices);
                     setIaContextoDisponivel(resposta.ia_contexto_disponivel ?? false);
                     const perfisRecebidos = resposta.perfis ?? [];
                     setPerfis(perfisRecebidos);

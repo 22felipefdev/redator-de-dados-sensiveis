@@ -86,6 +86,8 @@ export interface RespostaApi {
     arquivo: string;
     posicoes: Posicoes | null;
     itens: ItemApi[];
+    // NER local e CPF inválido: sugestões fora de `itens`, nunca pré-marcadas.
+    revisar?: ItemApi[];
     perfis?: PerfilApi[];
     // Booleano apenas: provedor, modelo e chave nunca saem da API.
     ia_contexto_disponivel?: boolean;

@@ -273,6 +273,8 @@ class AnaliseResponse(BaseModel):
     arquivo: str
     posicoes: PosicoesResponse | None = None
     itens: list[ItemResponse]
+    # Sugestões locais de revisão ficam fora de `itens` e fora do baseline.
+    revisar: list[ItemResponse] = Field(default_factory=list)
     # Perfis e níveis vêm do servidor: o painel não inventa regra de exposição.
     perfis: list[PerfilResponse] = Field(default_factory=list)
     # P3: o front avisa "sugestões indisponíveis" sem perguntar nada de IA.
@@ -504,7 +506,9 @@ def analisar(arquivo: UploadFile = File(...)):
     inicio_deteccao = time.perf_counter()
     evidencias = extrair_evidencias(texto)
     resultados = analisar_texto(texto)
-    relatorio = identificar_dados_sensiveis(texto, evidencias, resultados)
+    relatorio = identificar_dados_sensiveis(
+        texto, evidencias, resultados, com_revisar=True
+    )
     # Quantos tipos o regex encontrou e quantos candidatos entraram no pipeline.
     grupos_regex, candidatos_regex = contar_evidencias(evidencias)
     logger.info(
@@ -529,6 +533,20 @@ def analisar(arquivo: UploadFile = File(...)):
         for item in relatorio.itens
     ]
 
+    itens_revisar = [
+        {
+            "dado": item.dado,
+            "tipo": item.tipo,
+            "risco": item.risco,
+            "dominio": dominio_de(item.tipo),
+            "revisar": True,
+            "original": item.original,
+            # NER e CPF inválido só sugerem: nunca vêm marcados por padrão.
+            "selecionar_por_padrao": False,
+        }
+        for item in relatorio.revisar
+    ]
+
     if IA_CONTEXTO:
         logger.info("solicitando sugestoes contextuais...")
         inicio_ia = time.perf_counter()
@@ -544,6 +562,7 @@ def analisar(arquivo: UploadFile = File(...)):
         "arquivo": nome,
         "posicoes": posicoes,
         "itens": itens,
+        "revisar": itens_revisar,
         "perfis": publicos(),
         "ia_contexto_disponivel": _ia_disponivel(),
     }

@@ -2900,6 +2900,48 @@ class TesteSeparacaoDeBlocos(unittest.TestCase):
             )
 
 
+class TesteCampoDeRevisao(unittest.TestCase):
+    """O NER local sugere, mas não entra nos itens confirmados nem no gate."""
+
+    TEXTO = b"Ana Souza mora em Salvador."
+
+    def _analisar(self):
+        return cliente.post(
+            "/api/analisar",
+            files={"arquivo": ("pessoas.txt", self.TEXTO, "text/plain")},
+        )
+
+    def test_revisar_fica_fora_de_itens_e_nao_vem_pre_marcado(self):
+        resposta = self._analisar()
+        self.assertEqual(resposta.status_code, 200)
+        corpo = resposta.json()
+        confirmados = {item["tipo"] for item in corpo["itens"]}
+        self.assertNotIn("NOME_PESSOA", confirmados)
+        self.assertNotIn("LOCALIZACAO", confirmados)
+
+        revisar = corpo["revisar"]
+        tipos = {item["tipo"] for item in revisar}
+        self.assertTrue({"NOME_PESSOA", "LOCALIZACAO"} <= tipos)
+        for item in revisar:
+            self.assertTrue(item["revisar"])
+            self.assertFalse(item["selecionar_por_padrao"])
+            self.assertNotEqual(item["origem"], "contexto")
+
+    def test_detector_padrao_nao_popula_revisar(self):
+        relatorio = identificar_dados_sensiveis(self.TEXTO.decode("utf-8"))
+        self.assertEqual(relatorio.revisar, [])
+        self.assertEqual(
+            {item.tipo for item in relatorio.itens} & {"NOME_PESSOA", "LOCALIZACAO"},
+            set(),
+        )
+
+    def test_resposta_nao_revela_modelo_nem_fornecedor(self):
+        corpo = json.dumps(self._analisar().json()).casefold()
+        for termo in ("spacy", "presidio", "tesseract", "modelo"):
+            with self.subTest(termo=termo):
+                self.assertNotIn(termo, corpo)
+
+
 class TesteNovosTiposDeDocumento(unittest.TestCase):
     """CEP, CNH, título e PIS/NIS entram como tipos confirmados."""
 

@@ -280,3 +280,26 @@ def analisar_texto(texto: str):
         resultados_validos.append(resultado)
 
     return resultados_validos
+
+
+# O NER é o modelo local de idioma já instalado: nada sai do servidor e nenhum
+# nome de provedor/modelo é devolvido na resposta da API.
+TIPOS_NER = {"PERSON": "NOME_PESSOA", "LOCATION": "LOCALIZACAO"}
+
+
+def analisar_entidades_locais(texto: str) -> list[dict]:
+    """Pessoas e lugares vistos localmente, apenas para revisão humana."""
+    verificar_tamanho_texto(texto)
+    resultados = analisador.analyze(
+        text=texto,
+        language="pt",
+        entities=list(TIPOS_NER),
+    )
+    return [
+        {
+            "tipo": TIPOS_NER[resultado.entity_type],
+            "dado": texto[resultado.start:resultado.end],
+        }
+        for resultado in resultados
+        if resultado.entity_type in TIPOS_NER
+    ]

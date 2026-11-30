@@ -1,3 +1,4 @@
+import re
 from dataclasses import dataclass, field
 
 from regex_parser import *
@@ -49,6 +50,9 @@ class ItemSensivel:
 @dataclass
 class Relatorio:
     itens: list[ItemSensivel] = field(default_factory=list)
+    # Sugestões locais (NER) ficam fora de `itens`: não são confirmação, não
+    # entram no baseline e nunca chegam pré-marcadas ao cliente.
+    revisar: list[ItemSensivel] = field(default_factory=list)
 
 
 def cruzar_evidencias(texto, evidencias_regex, resultados_presidio):
@@ -155,10 +159,16 @@ def cruzar_evidencias(texto, evidencias_regex, resultados_presidio):
     return confirmadas
 
 
+def _chave_revisao(valor: str) -> str:
+    """Comparação tolerante à pontuação, sem alterar o valor devolvido."""
+    return re.sub(r"\W", "", valor, flags=re.UNICODE).casefold()
+
+
 def identificar_dados_sensiveis(
         texto: str,
         evidencias_regex=None,
         resultados_presidio=None,
+        com_revisar: bool = False,
 ) -> Relatorio:
     """Monta o relatório só com o que a regex e o Presidio confirmaram.
 
@@ -204,6 +214,25 @@ def identificar_dados_sensiveis(
                     risco=risco,
                     revisar=revisar,
                     original=originais.get(dado) if revisar else None,
+                )
+            )
+
+    if com_revisar:
+        # Importe tardio: o baseline e a censura não pagam pelo NER.
+        from presidio_detector import analisar_entidades_locais
+
+        ja_vistos = {_chave_revisao(item.dado) for item in relatorio.itens}
+        for entidade in analisar_entidades_locais(texto):
+            chave = _chave_revisao(entidade["dado"])
+            if not chave or chave in ja_vistos:
+                continue
+            ja_vistos.add(chave)
+            relatorio.revisar.append(
+                ItemSensivel(
+                    dado=entidade["dado"],
+                    tipo=entidade["tipo"],
+                    risco="medio",
+                    revisar=True,
                 )
             )
 
