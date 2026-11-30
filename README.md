@@ -5,7 +5,7 @@ Monorepo com a API e a interface web do scanner.
 - **API (FastAPI):** recebe PDF, imagem ou texto e detecta dados sensíveis; `POST /api/censurar` aplica a redação de fato no servidor (tarja preta em imagens/PDFs, texto removido).
 - **Front (React):** mostra a prévia, separa o que regex/Presidio decidiu das sugestões da IA (sempre desmarcadas) e aplica a redação **no navegador**, com `pdf.js` e `pdf-lib`.
 - **Runtime determinístico por padrão:** regex + Presidio + Tesseract. A IA de contexto é opt-in (`IA_CONTEXTO=1`), nunca cria ou corrige dados, e as referências LGPD são anexadas pela API.
-- **Hotfixes de estabilização (branch `hotfix/scanner-estabilizacao`):** OCR em scan com texto nativo, CNPJ alfanumérico, contexto de cartão por palavra inteira, decodificador único UTF-8/cp1252, tetos de itens/dados e MIME por extensão, bloqueio 413 no proxy e na API, e mascaramento de dados confirmados antes de enviar ao provedor de IA.
+- **Hotfixes de estabilização (branch `hotfix/scanner-estabilizacao`):** OCR em scan com texto nativo, CNPJ alfanumérico, contexto de cartão por palavra inteira, decodificador único UTF-8/cp1252, tetos de itens/dados e MIME por extensão, bloqueio 413 no proxy e na API, mascaramento de dados confirmados antes de enviar ao provedor de IA, e OCR com timeout, teto de páginas/pixels e metade das chamadas ao Tesseract.
 
 A API não devolve o documento: responde com os trechos detectados, classificação, risco, sinalização de revisão e — para imagens/PDFs digitalizados — as posições das palavras para o navegador pintar a redação.
 
@@ -186,6 +186,15 @@ python ci/verificar.py --exigir-baseline   # quando eval/corpus estiver disponí
 ```
 
 O gate verifica: sintaxe, testes do gate/lock/workflows, testes da API, `npm run build` e `npm run lint` em `web/`, recall **≥ 99%**, no máximo **2** falsos positivos e auditoria de dependências/imagem. Use `--container redator-api-1` quando o Python local não tiver FastAPI. O corpus do cliente não é versionado; sem ele o baseline é avisado e ignorado, a menos que `--exigir-baseline` seja usado.
+
+### Limites de OCR
+
+O OCR do Tesseract é protegido contra documentos grandes ou travados:
+
+- `TESSERACT_TIMEOUT` (padrão: `30` s) — prazo duro para **cada** chamada ao Tesseract; exceder vira `RuntimeError` com mensagem clara.
+- `MAX_PAGINAS_OCR` (padrão: `50`) — PDFs com mais páginas são rejeitados antes do OCR.
+- `MAX_PIXELS_PAGINA` (padrão: `12 000 000` pixels, ex.: 3000×4000) — páginas acima do teto são rejeitadas.
+- O texto é derivado do `image_to_data` (2 chamadas por imagem em vez de 4), cortando pela metade as execuções do Tesseract.
 
 ## Segurança e supply chain
 

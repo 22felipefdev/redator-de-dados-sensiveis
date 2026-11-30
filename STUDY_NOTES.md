@@ -489,7 +489,7 @@ Se a config não aparecer na lista, crie uma: `+ → Python tests → Unittest`,
 
 ## 15. Hotfixes de estabilização (branch `hotfix/scanner-estabilizacao`)
 
-Oito commits, um por item, cada um com teste de regressão escrito **antes** da correção e confirmado falhando, seguido de `python ci/verificar.py --web web` passando (`recall=99% fp=2`). Nenhum push nem PR foi feito nesta rodada; a tag `v1.0.0` em `0fc1e74` permanece intocada.
+Oito commits de hotfix, um por item, mais o item 11 (OCR com timeout/limites), cada um com teste de regressão escrito **antes** da correção e confirmado falhando, seguido de `python ci/verificar.py --web web` passando (`recall=99% fp=2`). Nenhum push nem PR foi feito nesta rodada; a tag `v1.0.0` em `0fc1e74` permanece intocada.
 
 | Item | O que corrigia | Arquivos | Teste de regressão |
 |---|---|---|---|
@@ -501,12 +501,14 @@ Oito commits, um por item, cada um com teste de regressão escrito **antes** da 
 | 6 | Arquivos de texto só liam UTF-8; bytes inválidos não eram rejeitados com 400 | `ocr.py`, `api.py`, `test_api.py` | `TesteDecodificacaoDeTexto` |
 | 7 | Sem teto de itens/dados em `/api/censurar`; MIME vinha do `content-type` do cliente | `api.py`, `test_api.py` | `TesteLimitesDeCensura` |
 | 8 | Dados confirmados por regex/Presidio vazavam para o provedor de IA | `ia_contexto.py`, `api.py`, `test_api.py` | `TesteMascaramentoParaIa` |
+| 11 | ORC sem timeout, sem teto de páginas/pixels e 4 chamadas ao Tesseract por imagem | `ocr.py`, `test_api.py`, `.github/workflows/ci.yml` | `TesteOcrLimites` |
 
 **Itens adicionais fechados nesta rodada (não estavam na lista original de oito):**
 
 - **Span de dados confirmados** (`api.py:spans_confirmados`): `re.finditer` cobre todas as ocorrências de um dado repetido, e para CNPJ normalizado varre `PADRAO_CNPJ` + `PADRAO_CNPJ_RUIDOSO` sobre o texto, normalizando cada match para comparar com o dado confirmado. Fecha o vazamento para o provedor quando o mesmo dado aparece mais de uma vez.
 - **Email seguido de ponto final** (`regex_parser.py:PADRAO_EMAIL`): lookahead passou de `(?![\w.-])` para `(?![\w-]|\.[\w-])`, permitindo ponto final isolado sem quebrar domínios compostos como `.com.br`.
+- **CI: fontes do sistema** (`.github/workflows/ci.yml`): `fonts-dejavu-core` e `fonts-freefont-ttf` instaladas no runner Ubuntu para que as imagens de teste geradas com `DejaVuSans.ttf` e `Arial` sejam renderizadas corretamente.
 
 **Gate após todos os itens:** `python ci/verificar.py --web web` → `exit=0`, **TODAS AS VERIFICAÇÕES PASSARAM**, 109 testes, `recall=99% fp=2`.
 
-Não houve push nem PR nesta rodada. Após o push da branch, revisar os itens remanescentes da lista anterior (OCR com timeout/páginas, limite 20 MB em corpo chunked, Content-Disposition do nome do arquivo, cabeçalhos de segurança do Nginx, README/STUDY_NOTES — já atualizados — e organização de zips).
+Não houve push nem PR nesta rodada. Após o push da branch, revisar os itens remanescentes da lista anterior (limite 20 MB em corpo chunked, Content-Disposition do nome do arquivo, cabeçalhos de segurança do Nginx, organização de zips).
