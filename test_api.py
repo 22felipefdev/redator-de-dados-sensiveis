@@ -1424,12 +1424,16 @@ class TesteSaude(unittest.TestCase):
 class TesteTemporariosIsolados(unittest.TestCase):
     def _analisar_capturando(self):
         caminhos = []
+        modos = []
         original = api._temporario_da_requisicao
 
         @contextmanager
         def espiar():
             with original() as caminho:
                 caminhos.append(caminho)
+                # A permissão precisa ser lida antes do contextmanager apagar o diretório.
+                if os.name != "nt":
+                    modos.append(stat.S_IMODE(caminho.stat().st_mode))
                 yield caminho
 
         with patch.object(api, "_temporario_da_requisicao", side_effect=espiar):
@@ -1437,15 +1441,15 @@ class TesteTemporariosIsolados(unittest.TestCase):
                 "/api/analisar",
                 files={"arquivo": ("temporario.png", imagem_com_cpf(), "image/png")},
             )
-        return resposta, caminhos[0]
+        return resposta, caminhos[0], modos[0] if modos else None
 
     def test_diretorio_da_requisicao_e_isolado_e_apagado(self):
-        resposta, caminho = self._analisar_capturando()
+        resposta, caminho, modo = self._analisar_capturando()
         self.assertEqual(resposta.status_code, 200)
         self.assertEqual(caminho.parent, api.BASE_TEMPORARIA)
         self.assertTrue(caminho.name.startswith("req-"))
         if os.name != "nt":
-            self.assertEqual(stat.S_IMODE(caminho.stat().st_mode), 0o700)
+            self.assertEqual(modo, 0o700)
         self.assertFalse(caminho.exists())
 
     def test_diretorio_e_apagado_quando_o_ocr_falha(self):
