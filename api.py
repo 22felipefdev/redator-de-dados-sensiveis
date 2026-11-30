@@ -157,6 +157,9 @@ app.add_middleware(
 # B3: o middleware é o último adicionado e, portanto, o mais externo. Ele vê
 # também as respostas de erro geradas antes do endpoint (auth, limite, validação).
 ROTAS_AUDITADAS = {"/api/analisar": "analisar", "/api/censurar": "censurar"}
+# B5: só a resposta de censura carrega o id; a análise continua sem cabeçalho novo.
+ROTA_COM_ID_RESPOSTA = "/api/censurar"
+CABECALHO_ID = "X-Correlation-Id"
 
 
 def _dados_auditoria(request: Request) -> dict | None:
@@ -179,6 +182,10 @@ async def auditoria_da_requisicao(request: Request, call_next):
         "paginas": 0,
         "tipos_confirmados": {},
         "tipos_revisar": {},
+        "perfil": "",
+        "itens_solicitados": 0,
+        "itens_censurados": 0,
+        "modos": {},
         "decisao": "concluido",
     }
     request.state.auditoria = dados
@@ -195,6 +202,10 @@ async def auditoria_da_requisicao(request: Request, call_next):
             paginas=dados["paginas"],
             tipos_confirmados=dados["tipos_confirmados"],
             tipos_revisar=dados["tipos_revisar"],
+            perfil=dados["perfil"],
+            itens_solicitados=dados["itens_solicitados"],
+            itens_censurados=dados["itens_censurados"],
+            modos=dados["modos"],
             decisao=decisao or dados["decisao"],
             duracao_ms=(time.perf_counter() - inicio) * 1000,
             status=status,
@@ -205,6 +216,9 @@ async def auditoria_da_requisicao(request: Request, call_next):
     except Exception:
         registrar(500, "erro")
         raise
+    if request.url.path == ROTA_COM_ID_RESPOSTA:
+        # Cabeçalho chega também nas respostas de erro, que o cliente não vê como arquivo.
+        resposta.headers[CABECALHO_ID] = id_correlacao
     registrar(resposta.status_code, "negado" if resposta.status_code >= 400 else None)
     return resposta
 
@@ -838,9 +852,14 @@ def censurar(
     except (ValueError, TypeError):
         raise HTTPException(400, "Os níveis enviados são inválidos.") from None
 
-    selecionados = _itens_para_perfil(
-        _itens_selecionados(itens), niveis_validados
-    )
+    solicitados = _itens_selecionados(itens)
+    selecionados = _itens_para_perfil(solicitados, niveis_validados)
+    if dados_auditoria is not None:
+        # B5: metadados da decisão, sem nenhum valor selecionado pelo cliente.
+        dados_auditoria["perfil"] = perfil or ""
+        dados_auditoria["itens_solicitados"] = len(solicitados)
+        dados_auditoria["itens_censurados"] = len(selecionados)
+        dados_auditoria["modos"] = auditoria.contar_modos(selecionados)
 
     tamanho = arquivo.headers.get("content-length")
     if tamanho and tamanho.isdigit() and int(tamanho) > TAMANHO_MAXIMO:

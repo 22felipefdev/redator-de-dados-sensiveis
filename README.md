@@ -165,12 +165,27 @@ O modo `live` **não** entra no gate do CI, que precisa continuar determinístic
 | --- | --- |
 | `GET /api/saude` | verificação de vida (`{"status":"ok"}`) |
 | `POST /api/analisar` | upload multipart em `arquivo`; resposta `AnaliseResponse` (detecção) |
-| `POST /api/censurar` | upload multipart + `itens` + `perfil` + `niveis`; aplica a redação real e irreversível no servidor |
+| `POST /api/censurar` | upload multipart + `itens` + `perfil` + `niveis`; aplica a redação real e irreversível no servidor e devolve `X-Correlation-Id` |
 
 Limites de `POST /api/censurar` (configuráveis por ambiente):
 - `MAX_ITENS_CENSURA` — máximo de itens por requisição (padrão: `500`).
 - `MAX_TAMANHO_DADO` — máximo de caracteres por `dado` (padrão: `200`).
 - `TAMANHO_MAXIMO` — tamanho do corpo enviado (padrão: `20 MiB`); rejeitado com `413` antes do parsing, tanto no Nginx do front quanto no middleware da API. Quando não há `Content-Length` (chunked), a API conta os bytes à medida que chegam e devolve `413` assim que o teto é passado.
+
+Toda resposta de `/api/censurar` — inclusive erros de autenticação ou validação — traz `X-Correlation-Id` com 32 dígitos hexadecimais gerados pelo servidor. O mesmo valor aparece no evento de auditoria, ligando o arquivo devolvido à decisão sem expor dado sensível:
+
+```http
+HTTP/1.1 200 OK
+X-Correlation-Id: 9f2c4a7e6d1b4830a5c7e2f4b8d60193
+Content-Disposition: attachment; filename="contrato_censurado.pdf"
+Content-Type: application/pdf
+```
+
+```json
+{"versao":1,"timestamp":"2026-11-30T15:00:00.000Z","id_correlacao":"9f2c4a7e6d1b4830a5c7e2f4b8d60193","operacao":"censurar","perfil":"auditoria","itens_solicitados":1,"itens_censurados":1,"modos":{"mascarar":1},"decisao":"censurado","status":200}
+```
+
+`/api/analisar` e `/api/saude` não recebem esse cabeçalho.
 
 ```json
 {

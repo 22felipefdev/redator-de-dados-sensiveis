@@ -509,6 +509,69 @@ class TesteAuditoriaSemConteudo(unittest.TestCase):
         self.assertEqual(contar_paginas("texto", ".txt"), 1)
 
 
+class TesteRastreabilidadeDaSaida(unittest.TestCase):
+    """B5: só a resposta de censura carrega o id do evento de auditoria."""
+
+    @staticmethod
+    def _evento(capturado):
+        return json.loads(
+            capturado.output[-1].partition("privacydocs.auditoria:")[2]
+        )
+
+    def _censurar(self, cliente=cliente):
+        return cliente.post(
+            "/api/censurar",
+            files={"arquivo": ("rastreio.png", imagem_com_cpf(), "image/png")},
+            data={
+                "itens": selecao_json(("123.456.789-09", "CPF")),
+                "perfil": "auditoria",
+                "niveis": json.dumps(perfis.PERFIS["auditoria"]["niveis"]),
+            },
+        )
+
+    def test_censurar_devolve_id_do_evento(self):
+        with self.assertLogs("privacydocs.auditoria", level="INFO") as capturado:
+            resposta = self._censurar()
+        self.assertEqual(resposta.status_code, 200)
+        identificador = resposta.headers.get("X-Correlation-Id")
+        self.assertRegex(identificador or "", r"^[0-9a-f]{32}$")
+        evento = self._evento(capturado)
+        self.assertEqual(evento["id_correlacao"], identificador)
+
+    def test_erro_de_autenticacao_tambem_devolve_id(self):
+        with self.assertLogs("privacydocs.auditoria", level="INFO") as capturado:
+            resposta = self._censurar(cliente_sem_auth)
+        self.assertEqual(resposta.status_code, 401)
+        self.assertRegex(
+            resposta.headers.get("X-Correlation-Id") or "", r"^[0-9a-f]{32}$"
+        )
+        self.assertEqual(self._evento(capturado)["status"], 401)
+
+    def test_evento_registra_decisao_sem_valores(self):
+        with self.assertLogs("privacydocs.auditoria", level="INFO") as capturado:
+            resposta = self._censurar()
+        self.assertEqual(resposta.status_code, 200)
+        evento = self._evento(capturado)
+        self.assertEqual(evento["perfil"], "auditoria")
+        self.assertEqual(evento["itens_solicitados"], 1)
+        self.assertEqual(evento["itens_censurados"], 1)
+        self.assertEqual(evento["modos"], {"mascarar": 1})
+        serializado = json.dumps(evento, ensure_ascii=False)
+        self.assertNotIn("123.456.789-09", serializado)
+        self.assertNotIn("rastreio", serializado)
+
+    def test_analisar_e_saude_nao_devolvem_id(self):
+        analise = cliente.post(
+            "/api/analisar",
+            files={"arquivo": ("sem-id.txt", b"CPF 529.982.247-25", "text/plain")},
+        )
+        self.assertEqual(analise.status_code, 200)
+        self.assertIsNone(analise.headers.get("X-Correlation-Id"))
+        self.assertIsNone(
+            cliente_sem_auth.get("/api/saude").headers.get("X-Correlation-Id")
+        )
+
+
 class TesteExtracaoDeTexto(unittest.TestCase):
     @classmethod
     def setUpClass(cls):

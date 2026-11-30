@@ -74,6 +74,18 @@ def contar_tipos(itens) -> dict[str, int]:
     return dict(sorted(contagem.items()))
 
 
+def contar_modos(itens) -> dict[str, int]:
+    """Conta os modos aplicados (remover/mascarar), nunca os valores censurados."""
+    contagem: Counter[str] = Counter()
+    for item in itens or ():
+        if isinstance(item, dict):
+            modo = item.get("modo")
+        else:
+            modo = getattr(item, "modo", None)
+        contagem[_seguro(modo)] += 1
+    return dict(sorted(contagem.items()))
+
+
 def _sanitizar_contagens(mapa) -> dict[str, int]:
     """Aceita contagens já feitas e reaplica o filtro de rótulos."""
     contagem: Counter[str] = Counter()
@@ -91,6 +103,10 @@ def registrar_evento(
     paginas: int = 0,
     tipos_confirmados=None,
     tipos_revisar=None,
+    perfil: str = "",
+    itens_solicitados: int = 0,
+    itens_censurados: int = 0,
+    modos=None,
     decisao: str = "concluido",
     duracao_ms: float = 0.0,
     status: int = 200,
@@ -109,6 +125,10 @@ def registrar_evento(
         "paginas": max(0, int(paginas or 0)),
         "tipos_confirmados": _sanitizar_contagens(tipos_confirmados),
         "tipos_revisar": _sanitizar_contagens(tipos_revisar),
+        "perfil": _seguro(perfil, "sem-perfil"),
+        "itens_solicitados": max(0, int(itens_solicitados or 0)),
+        "itens_censurados": max(0, int(itens_censurados or 0)),
+        "modos": _sanitizar_contagens(modos),
         "decisao": _seguro(decisao),
         "duracao_ms": round(max(0.0, float(duracao_ms or 0)), 1),
         "status": int(status),
