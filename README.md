@@ -197,6 +197,7 @@ O OCR do Tesseract é protegido contra documentos grandes ou travados:
 - `MAX_PAGINAS_OCR` (padrão: `50`) — PDFs com mais páginas são rejeitados antes do OCR.
 - `MAX_PIXELS_PAGINA` (padrão: `12 000 000` pixels, ex.: 3000×4000) — páginas acima do teto são rejeitadas.
 - O texto é derivado do `image_to_data` (2 chamadas por imagem em vez de 4), cortando pela metade as execuções do Tesseract.
+- Na censura de PDF, toda página copiada sem caixa também é verificada por OCR (além do texto nativo). Se uma página com imagem não produzir nenhuma palavra e não estiver em branco, a censura falha com `422` em vez de devolver o arquivo — não existe verificação silenciosa de scan.
 
 ## Segurança e supply chain
 

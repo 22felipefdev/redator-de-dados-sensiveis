@@ -203,6 +203,11 @@ def _verificar_raster(
         )
 
 
+def _pagina_em_branco(imagem: Image.Image) -> bool:
+    """Página sem tinta não pode esconder dado algum, mesmo sem OCR."""
+    return ImageOps.grayscale(imagem).getextrema()[0] >= 250
+
+
 def _caixas_de_linha(
     palavras: list[dict], trecho: str
 ) -> list[tuple[int, int, int, int]]:
@@ -577,7 +582,9 @@ def censurar_pdf(conteudo: bytes, texto: str, itens: list[dict]) -> bytes:
             )
             # Texto nativo primeiro: o OCR pode corromper '@' e letras, mas as
             # caixas do PDF são exatas. Páginas digitalizadas não têm nativo.
-            palavras = _palavras_nativas(pagina) + _palavras_ocr(imagem)
+            palavras_nativas = _palavras_nativas(pagina)
+            palavras_ocr = _palavras_ocr(imagem)
+            palavras = palavras_nativas + palavras_ocr
             caixas_alvos = []
             pagina_marcada = False
             for numero, alternativas in enumerate(alvos):
@@ -593,8 +600,27 @@ def censurar_pdf(conteudo: bytes, texto: str, itens: list[dict]) -> bytes:
 
             if not pagina_marcada:
                 # Página sem alvo: cópia direta, com o texto original intacto.
+                # O texto nativo é exato, mas páginas escaneadas só são provadas
+                # pelo OCR. Sem nenhuma palavra lida numa página com tinta, não há
+                # como afirmar que ela está limpa: falha fechada, sem devolver
+                # o arquivo.
+                if (
+                    pagina.images
+                    and not palavras_ocr
+                    and not _pagina_em_branco(imagem)
+                ):
+                    raise CensuraNaoVerificadaError(
+                        "Uma página escaneada não pôde ser verificada."
+                    )
+                texto_pagina = pagina.extract_text() or ""
+                if pagina.images:
+                    texto_pagina += "\n" + pytesseract.image_to_string(
+                        imagem,
+                        lang="por",
+                        config="--oem 3 --psm 11",
+                    )
+                textos_verificacao.append(texto_pagina)
                 saida.pages.append(origem.pages[indice])
-                textos_verificacao.append(pagina.extract_text() or "")
                 continue
 
             desenho = ImageDraw.Draw(imagem)

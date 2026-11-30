@@ -216,6 +216,29 @@ def pdf_imagem(imagem: Image.Image, largura: float, altura: float) -> bytes:
     return buffer.getvalue()
 
 
+def pdf_dois_scans(imagem: Image.Image) -> bytes:
+    """Scan de duas páginas com a mesma imagem, sem texto nativo."""
+    with pikepdf.new() as documento:
+        for _ in range(2):
+            stream = documento.make_stream(zlib.compress(imagem.tobytes()))
+            stream.Filter = pikepdf.Name.FlateDecode
+            stream.Type = pikepdf.Name.XObject
+            stream.Subtype = pikepdf.Name.Image
+            stream.Width, stream.Height = imagem.size
+            stream.ColorSpace = pikepdf.Name.DeviceRGB
+            stream.BitsPerComponent = 8
+            pagina = documento.add_blank_page(page_size=(500, 120))
+            pagina.obj.Resources = pikepdf.Dictionary(
+                XObject=pikepdf.Dictionary(Im0=stream)
+            )
+            pagina.obj.Contents = documento.make_stream(
+                b"q 500 0 0 120 0 0 cm /Im0 Do Q"
+            )
+        buffer = io.BytesIO()
+        documento.save(buffer, compress_streams=True)
+    return buffer.getvalue()
+
+
 def pdf_digitalizado_com_rodape(imagem: Image.Image, rodape: str) -> bytes:
     """PDF digitalizado com um texto nativo curto no rodapé da página."""
     with pikepdf.new() as documento:
@@ -1981,6 +2004,81 @@ class TesteCensura(unittest.TestCase):
             data={"itens": selecao_json(("123.456.789-09", "CPF"))},
         )
         self.assertEqual(resposta.status_code, 400)
+
+
+class TesteVerificacaoDePaginaEscaneada(unittest.TestCase):
+    """Página copiada sem caixa precisa ser provada limpa, não presumida."""
+
+    def setUp(self):
+        imagem = Image.new("RGB", (900, 216), "white")
+        ImageDraw.Draw(imagem).text(
+            (30, 70), "CPF: 678.085.841-26", fill="black"
+        )
+        self.pdf = pdf_dois_scans(imagem)
+        self.texto = "CPF: 678.085.841-26"
+        self.itens = [
+            {"dado": "678.085.841-26", "tipo": "CPF", "modo": "remover"}
+        ]
+
+    def _palavras_com_falha_na_segunda(self, original):
+        chamadas = []
+
+        def palavras(imagem):
+            chamadas.append(imagem)
+            if len(chamadas) == 2:
+                return []
+            return original(imagem)
+
+        return palavras
+
+    def test_pagina_copiada_com_dado_legivel_falha_fechada(self):
+        # Na página 2 as caixas não apareceram, mas o OCR ainda lê o dado nela.
+        with patch.object(
+            censura,
+            "_palavras_ocr",
+            side_effect=self._palavras_com_falha_na_segunda(censura._palavras_ocr),
+        ):
+            with self.assertRaises(censura.CensuraNaoVerificadaError):
+                censura.censurar_pdf(self.pdf, self.texto, self.itens)
+
+    def test_verificacao_por_ocr_da_pagina_copiada_detecta_o_dado(self):
+        # A página 2 tem palavras, mas nenhuma caixa bate com o alvo. Ainda
+        # assim o texto lido nela precisa ser verificado antes de copiar.
+        original = censura._palavras_ocr
+        chamadas = []
+
+        def palavras(imagem):
+            chamadas.append(imagem)
+            if len(chamadas) == 2:
+                return [_palavra_ocr("CPF:", 30, 70, 100, 20, (0, 0, 0))]
+            return original(imagem)
+
+        with patch.object(censura, "_palavras_ocr", side_effect=palavras):
+            with self.assertRaises(censura.CensuraNaoVerificadaError):
+                censura.censurar_pdf(self.pdf, self.texto, self.itens)
+
+    def test_pagina_copiada_sem_palavras_do_ocr_falha_fechada(self):
+        # OCR cego de verdade: sem caixas e sem texto de verificação na página 2.
+        original_palavras = censura._palavras_ocr
+        original_texto = pytesseract.image_to_string
+        chamadas_texto = []
+
+        def texto(imagem, *argumentos, **palavras_chave):
+            chamadas_texto.append(imagem)
+            if len(chamadas_texto) == 2:
+                return ""
+            return original_texto(imagem, *argumentos, **palavras_chave)
+
+        with (
+            patch.object(
+                censura,
+                "_palavras_ocr",
+                side_effect=self._palavras_com_falha_na_segunda(original_palavras),
+            ),
+            patch.object(pytesseract, "image_to_string", side_effect=texto),
+        ):
+            with self.assertRaises(censura.CensuraNaoVerificadaError):
+                censura.censurar_pdf(self.pdf, self.texto, self.itens)
 
 
 class TesteMetricaDeLog(unittest.TestCase):
