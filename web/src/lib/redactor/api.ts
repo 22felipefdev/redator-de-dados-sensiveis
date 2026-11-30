@@ -25,9 +25,10 @@ export async function analisarNaApi(
             signal: controlador.signal,
         });
 
-        // O 413 do proxy vem em HTML: nunca cair no fallback local nesse caso.
+        // O 413 do proxy vem em HTML; o da API traz o motivo em JSON.
         if (resposta.status === 413) {
-            throw new Error('Arquivo maior que o limite de 20 MB.');
+            const corpo = (await resposta.json().catch(() => null)) as { detail?: string } | null;
+            throw new Error(corpo?.detail ?? 'Arquivo maior que o limite de 20 MB.');
         }
         if (STATUS_INDISPONIVEL.includes(resposta.status)) return null;
         if (!resposta.headers.get('content-type')?.includes('application/json')) return null;
@@ -88,7 +89,8 @@ export async function censurarNaApi(
         });
 
         if (resposta.status === 413) {
-            throw new Error('Arquivo maior que o limite de 20 MB.');
+            const corpo = (await resposta.json().catch(() => null)) as { detail?: string } | null;
+            throw new Error(corpo?.detail ?? 'Arquivo maior que o limite de 20 MB.');
         }
         if (STATUS_INDISPONIVEL.includes(resposta.status)) {
             throw new Error('API indisponível: não foi possível censurar o arquivo.');

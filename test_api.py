@@ -438,6 +438,13 @@ class TesteMascaramentoParaIa(unittest.TestCase):
         )
         self.assertEqual(resultado, [])
 
+    def test_texto_enviado_ao_provedor_tem_teto(self):
+        with patch.object(ia_contexto, "IA_MAX_CARACTERES", 50, create=True):
+            enviado, _resultado, _chave = enviar_para_ia(
+                "Paciente " + "a" * 200
+            )
+        self.assertEqual(len(enviado), 50)
+
 
 class TesteSpansConfirmadosNaApi(unittest.TestCase):
     """O paiol de spans deve cobrir repeticoes e formas escritas do CNPJ."""
@@ -748,6 +755,39 @@ class TestePrazoTotalDoOcr(unittest.TestCase):
                 data={"itens": selecao_json(("123.456.789-09", "CPF"))},
             )
         self.assertEqual(resposta.status_code, 408)
+
+
+class TesteLimiteDeTexto(unittest.TestCase):
+    """Nem spaCy nem o provedor de IA podem receber texto sem teto."""
+
+    def test_analise_rejeita_texto_acima_do_limite_antes_do_spacy(self):
+        with (
+            patch.object(ocr, "MAX_CARACTERES_TEXTO", 100, create=True),
+            patch.object(api, "MAX_CARACTERES_TEXTO", 100, create=True),
+            patch.object(api, "analisar_texto", side_effect=AssertionError("spaCy")),
+        ):
+            resposta = cliente.post(
+                "/api/analisar",
+                files={"arquivo": ("grande.txt", b"a" * 101, "text/plain")},
+            )
+        self.assertEqual(resposta.status_code, 413)
+        self.assertIn("caracteres", resposta.json()["detail"])
+
+    def test_extrair_texto_respeita_o_limite(self):
+        with patch.object(ocr, "MAX_CARACTERES_TEXTO", 100, create=True):
+            with tempfile.TemporaryDirectory() as diretorio:
+                caminho = Path(diretorio) / "grande.csv"
+                caminho.write_bytes(b"a" * 101)
+                with self.assertRaises(ValueError) as contexto:
+                    ocr.extrair_texto(caminho)
+        self.assertIn("caracteres", str(contexto.exception))
+
+    def test_presidio_rejeita_texto_acima_do_limite(self):
+        import presidio_detector
+
+        with patch.object(ocr, "MAX_CARACTERES_TEXTO", 100, create=True):
+            with self.assertRaises(ValueError):
+                presidio_detector.analisar_texto("a" * 101)
 
 
 class TesteDecodificacaoDeTexto(unittest.TestCase):

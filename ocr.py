@@ -17,6 +17,25 @@ MAX_PAGINAS_OCR = max(1, int(os.getenv("MAX_PAGINAS_OCR", "50")))
 MAX_PIXELS_PAGINA = max(
     1, int(os.getenv("MAX_PIXELS_PAGINA", str(3000 * 4000)))
 )
+# spaCy falha acima de 1 M de caracteres (E088). Ficamos abaixo disso para
+# que texto/PDF OCR nunca vire 500 no Presidio nem chegue inteiro à IA.
+MAX_CARACTERES_TEXTO = max(
+    1, int(os.getenv("MAX_CARACTERES_TEXTO", "900000"))
+)
+
+
+class TextoGrandeDemaisError(ValueError):
+    """Texto acima do teto processável pelo Presidio/spaCy."""
+
+
+def verificar_tamanho_texto(texto: str) -> None:
+    """Barra texto grande antes do NLP; a mensagem não inclui conteúdo."""
+    tamanho = len(texto)
+    if tamanho > MAX_CARACTERES_TEXTO:
+        raise TextoGrandeDemaisError(
+            f"Texto com {tamanho} caracteres excede o limite de "
+            f"{MAX_CARACTERES_TEXTO}."
+        )
 
 
 def pixels_rasterizados(pagina) -> int:
@@ -178,6 +197,7 @@ def extrair_texto(caminho, idioma="por"):
         texto = decodificar_texto(arquivo.read_bytes())
         if texto is None:
             raise ValueError("Não foi possível decodificar o arquivo de texto.")
+        verificar_tamanho_texto(texto)
         return texto
 
     if extensao == ".pdf":
@@ -211,7 +231,9 @@ def extrair_texto(caminho, idioma="por"):
                         texto = f"{texto}\n{ocr}".strip()
                 if texto:
                     textos.append(f"[Página {numero}]\n{texto}")
-        return "\n\n".join(textos)
+        resultado = "\n\n".join(textos)
+        verificar_tamanho_texto(resultado)
+        return resultado
 
     if extensao in EXTENSOES_IMAGEM:
         try:
@@ -223,6 +245,8 @@ def extrair_texto(caminho, idioma="por"):
 
         with Image.open(arquivo) as imagem:
             imagem = _preparar_imagem(imagem)
-            return _ocr_imagem(imagem, idioma).strip()
+            resultado = _ocr_imagem(imagem, idioma).strip()
+        verificar_tamanho_texto(resultado)
+        return resultado
 
     raise ValueError(f"Formato não suportado para extração de texto: {extensao}")

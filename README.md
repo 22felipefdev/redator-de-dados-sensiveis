@@ -189,7 +189,7 @@ python ci/verificar.py --exigir-baseline   # quando eval/corpus estiver disponí
 
 O gate verifica: sintaxe, testes do gate/lock/workflows, testes da API, `npm run build` e `npm run lint` em `web/`, recall **≥ 99%**, no máximo **2** falsos positivos e auditoria de dependências/imagem. Use `--container redator-api-1` quando o Python local não tiver FastAPI. O corpus do cliente não é versionado; sem ele o baseline é avisado e ignorado, a menos que `--exigir-baseline` seja usado.
 
-### Limites de OCR
+### Limites de OCR e texto
 
 O OCR do Tesseract é protegido contra documentos grandes ou travados:
 
@@ -199,6 +199,8 @@ O OCR do Tesseract é protegido contra documentos grandes ou travados:
 - `MAX_PIXELS_PAGINA` (padrão: `12 000 000` pixels) — conta os **pixels rasterizados** a 300 DPI, não as dimensões em pontos. Uma página de 3464×3464 pt (12 Mpt²) vira ~208 Mpx e é rejeitada antes do raster; um A4 tem ~8,7 Mpx.
 - O texto é derivado do `image_to_data` (2 chamadas por imagem em vez de 4), cortando pela metade as execuções do Tesseract.
 - Na censura de PDF, toda página copiada sem caixa também é verificada por OCR (além do texto nativo). Se uma página com imagem não produzir nenhuma palavra e não estiver em branco, a censura falha com `422` em vez de devolver o arquivo — não existe verificação silenciosa de scan.
+- `MAX_CARACTERES_TEXTO` (padrão: `900 000`) — teto aplicado ao texto extraído antes do Presidio/spaCy, inclusive em PDFs e imagens. Um `.txt`/`.csv`/`.log` maior recebe `413` com o motivo; o limite fica abaixo do `nlp.max_length` padrão do spaCy (`1 000 000`), que causaria `500`.
+- `IA_MAX_CARACTERES` (padrão: `20 000`) — só esse prefixo do texto, já com os dados confirmados mascarados, é enviado ao provedor quando a IA está ligada. O restante fica na API, limitando custo e volume de dado pessoal fora da infraestrutura.
 
 ## Segurança e supply chain
 

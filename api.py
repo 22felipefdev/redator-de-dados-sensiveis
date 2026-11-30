@@ -29,8 +29,10 @@ from dominios import DOMINIOS, dominio_de
 from ocr import (
     EXTENSOES_IMAGEM,
     EXTENSOES_TEXTO,
+    TextoGrandeDemaisError,
     decodificar_texto,
     extrair_texto,
+    verificar_tamanho_texto,
 )
 from perfis import PERFIS, publicos, validar_niveis
 from ocr_posicoes import analisar_imagem
@@ -162,6 +164,14 @@ TIPOS_MIME = {
 OCR_CONCORRENCIA = max(1, int(os.getenv("OCR_CONCORRENCIA", "2")))
 FILA_ESPERA = max(0.0, float(os.getenv("FILA_ESPERA", "5")))
 _limite_ocr = threading.BoundedSemaphore(OCR_CONCORRENCIA)
+
+
+def _texto_dentro_do_limite(texto: str) -> None:
+    """Traduz o teto de caracteres em 413, sem expor conteúdo do arquivo."""
+    try:
+        verificar_tamanho_texto(texto)
+    except TextoGrandeDemaisError as erro:
+        raise HTTPException(413, str(erro)) from None
 
 
 def _com_prazo(funcao):
@@ -472,6 +482,8 @@ def analisar(arquivo: UploadFile = File(...)):
                         }
         except prazo.LimiteDeTempoError:
             raise
+        except TextoGrandeDemaisError as erro:
+            raise HTTPException(413, str(erro)) from None
         except Exception:
             # Detalhes ficam no servidor; o cliente não recebe caminhos nem versões.
             logger.exception("Falha ao extrair texto de extensão %s", extensao)
@@ -481,6 +493,7 @@ def analisar(arquivo: UploadFile = File(...)):
 
     prazo.verificar()
     texto = leitura["texto"]
+    _texto_dentro_do_limite(texto)
     posicoes = leitura["posicoes"]
     logger.info(
         "extracao concluida em %.0f ms (%d palavras)",
@@ -696,6 +709,8 @@ def censurar(
                 extensao_saida = ".pdf"
     except prazo.LimiteDeTempoError:
         raise
+    except TextoGrandeDemaisError as erro:
+        raise HTTPException(413, str(erro)) from None
     except CensuraNaoVerificadaError:
         raise HTTPException(
             422,

@@ -3,6 +3,7 @@ import re
 from presidio_analyzer import AnalyzerEngine, Pattern, PatternRecognizer
 from presidio_analyzer.nlp_engine import NlpEngineProvider
 
+from ocr import verificar_tamanho_texto
 from regex_parser import *
 
 config = {
@@ -173,6 +174,7 @@ ROTULO_TELEFONE = re.compile(
 
 
 def analisar_texto(texto: str):
+    verificar_tamanho_texto(texto)
     resultados = analisador.analyze(
         text=texto,
         language="pt",

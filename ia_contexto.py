@@ -34,6 +34,9 @@ TIMEOUT = 30.0
 TEMPO_TOTAL = float(os.getenv("IA_TEMPO_TOTAL", "60"))
 CONFIANCA_MINIMA = 0.75
 MAX_SUGESTOES = 20
+# Só um prefixo vai ao provedor: custo e volume de dado pessoal fora da infra
+# têm teto próprio, menor que o limite de processamento local do Presidio.
+IA_MAX_CARACTERES = max(1, int(os.getenv("IA_MAX_CARACTERES", "20000")))
 # Mudar as regras do prompt precisa invalidar o cache sem reiniciar a API.
 VERSAO_PROMPT = 3
 CACHE_MAXIMO = 64
@@ -538,6 +541,13 @@ def sugerir_dados_sensiveis(
         logger.warning("IA_API_KEY/OPENROUTER_API_KEY não configurada; seguindo sem sugestões.")
         return []
 
+    if len(texto) > IA_MAX_CARACTERES:
+        logger.info(
+            "IA contextual limitada a %d de %d caracteres; o resto não sai da API.",
+            IA_MAX_CARACTERES,
+            len(texto),
+        )
+        texto = texto[:IA_MAX_CARACTERES]
     try:
         return _consultar_com_limite(texto, api_key, spans_confirmados)
     except Exception:
