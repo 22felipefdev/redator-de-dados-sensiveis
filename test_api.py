@@ -2374,6 +2374,50 @@ class TestePerfis(unittest.TestCase):
         self.assertEqual(resposta.status_code, 400)
 
 
+class TesteContentDispositionSeguro(unittest.TestCase):
+    """O nome sugerido no download não pode controlar o cabeçalho."""
+
+    def _disposicao(self, nome: str) -> str:
+        # Perfil 'interno' mantém o domínio pessoal: a API devolve o arquivo
+        # original sem rodar OCR, mas ainda monta o Content-Disposition.
+        resposta = cliente.post(
+            "/api/censurar",
+            files={"arquivo": (nome, imagem_com_cpf(), "image/png")},
+            data={
+                "itens": selecao_json(("123.456.789-09", "CPF", "pessoal")),
+                "perfil": "interno",
+            },
+        )
+        self.assertEqual(resposta.status_code, 200)
+        return resposta.headers["content-disposition"]
+
+    def test_delimitadores_e_controle_nao_entram_no_cabecalho(self):
+        cabecalho = self._disposicao('arquivo\r\nX-Injetado: 1";.png')
+        citado = cabecalho.split('filename="', 1)[1].split('"', 1)[0]
+        self.assertNotIn(";", citado)
+        self.assertNotIn("%0D%0A", cabecalho)
+        self.assertNotIn("\\", cabecalho)
+        self.assertIn(".png", citado)
+
+    def test_caminho_do_cliente_e_descartado(self):
+        cabecalho = self._disposicao("..\\..\\segredo.png")
+        self.assertNotIn("..", cabecalho)
+        self.assertNotIn("\\", cabecalho)
+        self.assertIn("segredo_interno.png", cabecalho)
+
+    def test_nome_longo_e_limitado(self):
+        cabecalho = self._disposicao("a" * 200 + ".png")
+        citado = cabecalho.split('filename="', 1)[1].split('"', 1)[0]
+        self.assertLessEqual(len(citado), 120)
+
+    def test_nome_unicode_usa_rfc5987(self):
+        cabecalho = self._disposicao("relatório.png")
+        self.assertIn("filename*=UTF-8''", cabecalho)
+        self.assertIn("relat%C3%B3rio", cabecalho)
+        citado = cabecalho.split('filename="', 1)[1].split('"', 1)[0]
+        self.assertTrue(all(ord(caractere) < 128 for caractere in citado))
+
+
 class TesteSeparacaoDeBlocos(unittest.TestCase):
     def test_sobreposicao_separa_o_nome_do_endereco(self):
         texto = (

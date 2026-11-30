@@ -5,7 +5,7 @@ Monorepo com a API e a interface web do scanner.
 - **API (FastAPI):** recebe PDF, imagem ou texto e detecta dados sensíveis; `POST /api/censurar` aplica a redação de fato no servidor (tarja preta em imagens/PDFs, texto removido).
 - **Front (React):** mostra a prévia, separa o que regex/Presidio decidiu das sugestões da IA (sempre desmarcadas) e aplica a redação **no navegador**, com `pdf.js` e `pdf-lib`.
 - **Runtime determinístico por padrão:** regex + Presidio + Tesseract. A IA de contexto é opt-in (`IA_CONTEXTO=1`), nunca cria ou corrige dados, e as referências LGPD são anexadas pela API.
-- **Hotfixes de estabilização (branch `hotfix/scanner-estabilizacao`):** OCR em scan com texto nativo, CNPJ alfanumérico, contexto de cartão por palavra inteira, decodificador único UTF-8/cp1252, tetos de itens/dados e MIME por extensão, bloqueio 413 no proxy e na API (inclusive corpo chunked sem `Content-Length`), mascaramento de dados confirmados antes de enviar ao provedor de IA, e OCR com timeout, teto de páginas/pixels e metade das chamadas ao Tesseract.
+- **Hotfixes de estabilização (branch `hotfix/scanner-estabilizacao`):** OCR em scan com texto nativo, CNPJ alfanumérico, contexto de cartão por palavra inteira, decodificador único UTF-8/cp1252, tetos de itens/dados e MIME por extensão, bloqueio 413 no proxy e na API (inclusive corpo chunked sem `Content-Length`), `Content-Disposition` higienizado, mascaramento de dados confirmados antes de enviar ao provedor de IA, e OCR com timeout, teto de páginas/pixels e metade das chamadas ao Tesseract.
 
 A API não devolve o documento: responde com os trechos detectados, classificação, risco, sinalização de revisão e — para imagens/PDFs digitalizados — as posições das palavras para o navegador pintar a redação.
 
@@ -205,6 +205,7 @@ O OCR do Tesseract é protegido contra documentos grandes ou travados:
 - `.github/workflows/codeql.yml`: CodeQL em Python e JavaScript/TypeScript com `build-mode: none` (linguagens interpretadas) e envio dos resultados ao Code Scanning (`security-events: write`).
 - `.github/workflows/release.yml`: publica `ghcr.io/<owner>/<repo>/api:*` e `/web:*`, gera SBOM SPDX com Syft, assina e atesta com cosign keyless, verifica por digest e publica os digests como artefatos.
 - Nenhuma PII é gravada em disco pela API; o cache de OCR é em memória.
+- O `Content-Disposition` das respostas não usa o nome cru do cliente: caminhos, caracteres de controle, aspas e `;` são removidos, o nome é limitado e enviado como `filename=` ASCII mais `filename*=UTF-8''...` (RFC 5987).
 
 ## Release
 

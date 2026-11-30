@@ -503,6 +503,7 @@ Oito commits de hotfix, um por item, mais o item 11 (OCR com timeout/limites), c
 | 8 | Dados confirmados por regex/Presidio vazavam para o provedor de IA | `ia_contexto.py`, `api.py`, `test_api.py` | `TesteMascaramentoParaIa` |
 | 11 | ORC sem timeout, sem teto de páginas/pixels e 4 chamadas ao Tesseract por imagem | `ocr.py`, `test_api.py`, `.github/workflows/ci.yml` | `TesteOcrLimites` |
 | 12 | Corpo chunked sem `Content-Length` não era limitado e chegava ao parsing | `api.py`, `test_api.py`, `README.md` | `TesteLimiteDeCorpo` |
+| 13 | `Content-Disposition` usava o nome cru do cliente, sem higienização | `api.py`, `test_api.py`, `README.md` | `TesteContentDispositionSeguro` |
 
 **Itens adicionais fechados nesta rodada (não estavam na lista original de oito):**
 
@@ -512,6 +513,6 @@ Oito commits de hotfix, um por item, mais o item 11 (OCR com timeout/limites), c
 
 **Gate após todos os itens:** `python ci/verificar.py --web web` → `exit=0`, **TODAS AS VERIFICAÇÕES PASSARAM**, 109 testes, `recall=99% fp=2`.
 
-Não houve push nem PR nesta rodada. Após o push da branch, revisar os itens remanescentes da lista anterior (Content-Disposition do nome do arquivo, cabeçalhos de segurança do Nginx, organização de zips).
+Não houve push nem PR nesta rodada. Após o push da branch, revisar os itens remanescentes da lista anterior (cabeçalhos de segurança do Nginx, organização de zips).
 
-**Rodada com push autorizado:** os itens acima foram enviados em `hotfix/scanner-estabilizacao`, incluindo `test: torna OCR dos testes deterministico no Linux` (testes de OCR estáveis no Ubuntu) e `fix: limita corpo chunked sem Content-Length` (middleware conta os bytes recebidos e responde `413` antes do parsing quando não há `Content-Length`, inclusive com multipart válido). O item 12 teve teste de regressão escrito antes da correção, confirmado falhando com `200`, e passando com `413` depois. Nenhum PR foi criado; a tag `v1.0.0` permanece intocada.
+**Rodada com push autorizado:** os itens acima foram enviados em `hotfix/scanner-estabilizacao`, incluindo `test: torna OCR dos testes deterministico no Linux` (testes de OCR estáveis no Ubuntu) e `fix: limita corpo chunked sem Content-Length` (middleware conta os bytes recebidos e responde `413` antes do parsing quando não há `Content-Length`, inclusive com multipart válido). O item 12 teve teste de regressão escrito antes da correção, confirmado falhando com `200`, e passando com `413` depois. O item 13 higieniza o nome do download: decodifica percentuais, descarta caminhos, controle, aspas e `;`, limita o tamanho e envia `filename=` ASCII com `filename*=UTF-8''...`; os testes confirmaram delimitadores e nome longo falhando antes da correção e unicode quebrando o TestClient. Nenhum PR foi criado; a tag `v1.0.0` permanece intocada.

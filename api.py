@@ -9,6 +9,7 @@ import threading
 import time
 from collections import OrderedDict
 from pathlib import Path
+from urllib.parse import quote, unquote
 
 from fastapi import FastAPI, File, Form, HTTPException, UploadFile
 from fastapi.middleware.cors import CORSMiddleware
@@ -347,6 +348,34 @@ def _ia_disponivel() -> bool:
     return bool(chave_api())
 
 
+def _nome_base_seguro(nome: str, sufixo: str, extensao: str) -> str:
+    """Nome higienizado, sem caminho, controle ou delimitadores de cabeçalho.
+
+    O cliente pode enviar o nome em qualquer plataforma; por isso tanto ``/``
+    quanto ``\\`` são tratados como separador. Sequências percentuais são
+    decodificadas antes da limpeza para que ``%0D%0A`` e ``%22`` não virem
+    quebra de linha ou aspas dentro do cabeçalho.
+    """
+    base = unquote(nome or "")
+    base = re.split(r"[\\/]", base)[-1]
+    base = re.sub(r"[\x00-\x1f\x7f\"';\\]", "", base).strip()
+    base = base[:80].strip() or "documento"
+    base = Path(base).stem or "documento"
+    sufixo_seguro = re.sub(r"[^A-Za-z0-9_-]", "", sufixo or "")[:32]
+    sufixo_seguro = sufixo_seguro or "censurado"
+    return f"{base}_{sufixo_seguro}{extensao}"
+
+
+def _cabecalho_download(nome: str, sufixo: str, extensao: str) -> str:
+    """Content-Disposition com fallback ASCII e nome UTF-8 (RFC 5987)."""
+    nome_seguro = _nome_base_seguro(nome, sufixo, extensao)
+    ascii_nome = re.sub(r"[^\x20-\x7e]", "_", nome_seguro)
+    return (
+        f'attachment; filename="{ascii_nome}"; '
+        f"filename*=UTF-8''{quote(nome_seguro, safe='')}"
+    )
+
+
 def assinatura_valida(conteudo: bytes, extensao: str) -> bool:
     """Confere o tipo real pelo cabeçalho, não apenas pela extensão."""
     if extensao in EXTENSOES_TEXTO:
@@ -614,7 +643,7 @@ def censurar(
             iter([saida]),
             media_type=tipo_mime,
             headers={
-                "Content-Disposition": f'attachment; filename="{Path(nome).stem}_{sufixo}{extensao}"'
+                "Content-Disposition": _cabecalho_download(nome, sufixo, extensao)
             },
         )
 
@@ -634,13 +663,13 @@ def censurar(
                 censurado = censurar_imagem(conteudo, texto, selecionados)
                 tipo_mime = "image/png"
                 sufixo = perfil or "censurado"
-                nome_saida = f"{Path(nome).stem}_{sufixo}.png"
+                extensao_saida = ".png"
             else:
                 texto = extrair_texto(caminho)
                 censurado = censurar_pdf(conteudo, texto, selecionados)
                 tipo_mime = "application/pdf"
                 sufixo = perfil or "censurado"
-                nome_saida = f"{Path(nome).stem}_{sufixo}.pdf"
+                extensao_saida = ".pdf"
     except CensuraNaoVerificadaError:
         raise HTTPException(
             422,
@@ -656,5 +685,9 @@ def censurar(
     return StreamingResponse(
         iter([censurado]),
         media_type=tipo_mime,
-        headers={"Content-Disposition": f'attachment; filename="{nome_saida}"'},
+        headers={
+            "Content-Disposition": _cabecalho_download(
+                nome, sufixo, extensao_saida
+            )
+        },
     )
