@@ -120,6 +120,55 @@ class TesteConfiguracaoDoProxy(unittest.TestCase):
             with self.subTest(diretiva=diretiva):
                 self.assertIn(diretiva, bloco)
 
+    def test_nginx_config_estruturalmente_valida(self):
+        # O daemon nginx não roda no CI de testes unitários; ao menos garante
+        # chaves balanceadas e toda diretiva terminada por ponto e vírgula.
+        conteudo = (RAIZ / "web" / "nginx.conf").read_text(encoding="utf-8")
+        profundidade = 0
+        for linha in conteudo.splitlines():
+            linha = linha.strip()
+            if not linha or linha.startswith("#"):
+                continue
+            if linha.endswith("{"):
+                profundidade += 1
+            elif linha == "}":
+                profundidade -= 1
+                self.assertGreaterEqual(profundidade, 0)
+            else:
+                self.assertTrue(linha.endswith(";"), linha)
+        self.assertEqual(profundidade, 0)
+
+    def test_nginx_oculta_versao_e_adiciona_headers_de_seguranca(self):
+        conteudo = (RAIZ / "web" / "nginx.conf").read_text(encoding="utf-8")
+        self.assertIn("server_tokens off;", conteudo)
+        for trecho in (
+            'add_header X-Content-Type-Options "nosniff" always;',
+            'add_header X-Frame-Options "DENY" always;',
+            'add_header Referrer-Policy "no-referrer" always;',
+            'add_header Permissions-Policy "camera=(), microphone=(), geolocation=()" always;',
+            "add_header Content-Security-Policy",
+            "default-src 'self'",
+            "frame-ancestors 'none'",
+        ):
+            with self.subTest(trecho=trecho):
+                self.assertIn(trecho, conteudo)
+
+    def test_nginx_limita_requisicoes_por_ip(self):
+        conteudo = (RAIZ / "web" / "nginx.conf").read_text(encoding="utf-8")
+        for zona in (
+            "limit_req_zone $binary_remote_addr zone=api:10m rate=10r/s;",
+            "limit_req_zone $binary_remote_addr zone=geral:10m rate=30r/s;",
+            "limit_req zone=api burst=20 nodelay;",
+            "limit_req zone=geral burst=60 nodelay;",
+        ):
+            with self.subTest(zona=zona):
+                self.assertIn(zona, conteudo)
+        for trecho in ("location /api/ {", "location / {"):
+            inicio = conteudo.index(trecho)
+            fim = conteudo.index("\n    }", inicio)
+            with self.subTest(trecho=trecho):
+                self.assertIn("limit_req_status 429;", conteudo[inicio:fim])
+
     def test_front_trata_413_do_proxy_com_mensagem(self):
         conteudo = (RAIZ / "web" / "src" / "lib" / "redactor" / "api.ts").read_text(
             encoding="utf-8"
