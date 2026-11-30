@@ -1,0 +1,512 @@
+# Estudo: PrivacyDocs — `redator-de-dados-sensiveis`
+
+> Repo: https://github.com/22felipefdev/redator-de-dados-sensiveis
+> Objetivo do estudo: entender **por que a API não devolve o documento** e como a redação acontece no navegador.
+> Método: README → entrypoint → fluxo → testes → `git log`. Regra: nenhuma afirmação sem arquivo/linha ou commit.
+
+---
+
+## 1. Resumo em 30 segundos
+
+É um monorepo com uma **API FastAPI que só detecta** e um **front React/TypeScript que só redige**. O texto do documento **não sai do servidor** em modo padrão: a API responde com os itens sensíveis e, para imagens, as coordenadas das palavras. O navegador usa essas coordenadas para pintar retângulos pretos e re gerar o arquivo (canvas para imagem, `pdf-lib` para PDF). O pipeline de detecção é determinístico: **regex ∩ Presidio**, com Tesseract para OCR e spaCy PT — sem LLM, sem chave de API, sem internet em produção.
+
+**Exceção — IA contextual (opt-in):** com `IA_CONTEXTO=1`, o texto do documento é enviado ao provedor externo configurado (ex.: OpenRouter). Antes de sair, a API cobre com `█` todos os trechos já decididos por regex/Presidio (incluindo repetições e formas escritas de CNPJ), preservando índices e quebras de linha; sugestões sobreposta a uma área confirmada são descartadas. Só o que sobrar depois da máscara pode sair para o provedor. A escolha final continua sendo do cliente (`selecionar_por_padrao: false`, `revisar: true`). Nunca saem fornecedor, modelo nem chave — apenas `ia_contexto_disponivel`.
+
+A tese central: **a separação API/front não é arquitetural por conveniência, é uma decisão de privacidade.**
+
+---
+
+## 2. Contexto do sistema
+
+```mermaid
+flowchart LR
+    U[Usuario] --> W["web/ - React + TypeScript"]
+    W -->|"POST /api/analisar - multipart"| A["api.py - FastAPI"]
+    A --> O["ocr.py / ocr_posicoes.py<br/>Tesseract idioma por"]
+    A --> X["regex_parser.py"]
+    A --> P["presidio_detector.py<br/>spaCy pt_core_news_sm"]
+    X --> D["detector.py<br/>intersecao regex e Presidio"]
+    P --> D
+    O --> D
+    D --> A
+    A -->|"AnaliseResponse<br/>sem texto bruto"| W
+    W -->|"redacao local<br/>canvas + pdf-lib"| S["arquivo anonimizado"]
+```
+
+---
+
+## 3. Fluxo principal — "dia na vida" de um upload de imagem
+
+```mermaid
+sequenceDiagram
+    participant U as Navegador
+    participant A as api.py
+    participant O as ocr_posicoes
+    participant X as regex_parser
+    participant P as presidio_detector
+    participant D as detector
+
+    U->>A: POST /api/analisar (arquivo)
+    A->>A: valida extensao, assinatura e limite de 20 MB
+    A->>O: analisar_imagem(caminho)
+    O-->>A: texto + posicoes das palavras
+    A->>X: extrair_evidencias(texto)
+    X-->>A: 7 grupos de candidatos
+    A->>P: analisar_texto(texto)
+    P-->>A: entidades validadas
+    A->>D: identificar_dados_sensiveis
+    D-->>A: Relatorio com itens
+    A-->>U: AnaliseResponse sem campo texto
+    U->>U: localiza regioes, pinta retangulos, gera arquivo
+```
+
+**Arquivos reais do fluxo:** `web/src/App.ts:239` (`analisar`) → `api.py:143` (`analisar`) → `ocr_posicoes.py:22` (`analisar_imagem`) → `regex_parser.py:229` (`extrair_evidencias`) → `presidio_detector.py:122` (`analisar_texto`) → `detector.py:104` (`identificar_dados_sensiveis`).
+
+---
+
+## 4. Pipeline de decisão do detector
+
+```mermaid
+flowchart TD
+    T[texto do OCR] --> E["extrair_evidencias - regex"]
+    T --> PR["analisar_texto - Presidio"]
+    E --> C["cruzar_evidencias<br/>intersecao por tipo"]
+    PR --> C
+    C --> R1["CPF prevalece sobre RG<br/>mesmos digitos nao contam duas vezes"]
+    C --> R2["CNPJ prevalece sobre cartao"]
+    C --> R3["emails reparados: so regex<br/>entrar com revisar = true"]
+    R1 --> REL["Relatorio / ItemSensivel"]
+    R2 --> REL
+    R3 --> REL
+```
+
+O ponto mais interessante do código: **nada é inferido**. `detector.py:109-113` deixa explícito — só entra o que regex e Presidio confirmaram. Quando o OCR não leu o `@`, o e-mail reparado entra marcado para revisão humana (`detector.py:94-99`, `regex_parser.py:188-197`).
+
+---
+
+## 5. Modelo de dados
+
+```mermaid
+classDiagram
+    class Relatorio {
+        +list itens
+    }
+    class ItemSensivel {
+        +str dado
+        +str tipo
+        +str risco
+        +bool revisar
+        +str original
+    }
+    class AnaliseResponse {
+        +str arquivo
+        +PosicoesResponse posicoes
+        +list itens
+    }
+    class PosicoesResponse {
+        +int largura
+        +int altura
+        +list palavras
+    }
+    Relatorio "1" *-- "many" ItemSensivel
+    AnaliseResponse *-- PosicoesResponse
+    AnaliseResponse ..> ItemSensivel : response_model filtra campos
+```
+
+`original` (`detector.py:24-26`) é o texto **exatamente como o OCR leu**. Existe porque o valor normalizado (`joao@example.com`) pode não existir no documento; o front precisa da forma original para achar o retângulo.
+
+---
+
+## 6. Ciclo de vida da revisão no front
+
+```mermaid
+stateDiagram-v2
+    [*] --> Detectado
+    Detectado --> Selecionado: checkbox marcado
+    Detectado --> Ignorado: checkbox desmarcado
+    Selecionado --> Redigido: gerarArquivo
+    Ignorado --> Baixado: dado sensivel permanece visivel
+    Redigido --> Baixado
+    Baixado --> [*]
+```
+
+Esse diagrama expõe o risco número 1 do sistema: **a decisão final é do usuário**, não do código (`web/src/App.ts:231-237`, `461-468`).
+
+---
+
+## 7. Decisões de design (com evidência)
+
+| # | Decisão | Por quê | Evidência | Trade-off |
+|---|---|---|---|---|
+| 1 | API não devolve o documento | PII trafega o mínimo possível; redação fora do servidor | `api.py:221-234`; teste `test_api.py:70-71` | Front precisa fazer o trabalho pesado |
+| 2 | Contrato fixo com `response_model` | Campo interno nunca vaza por acidente | `api.py:82-108`; `test_api.py:170-192` | Qualquer novo campo exige atualizar o modelo |
+| 3 | Interseção regex ∩ Presidio | Reduz falso positivo em troca de perder casos que só um dos dois vê | `detector.py:34-101` | Recall depende dos dois concordarem |
+| 4 | Leitura **única** do OCR para imagens | Antes eram até 6 chamadas ao Tesseract por imagem | `ocr_posicoes.py:1-6` (docstring), `41-58`; commit `966160c` | Escala/borda precisam ser desfeitas na saída (`ocr_posicoes.py:82-89`) |
+| 5 | Cache LRU em memória por SHA-256 | OCR é caro; nada de PII em disco | `api.py:58,66-77,111-112,183-188`; `test_api.py:125-135` | Só para imagens; chave é por bytes, não por nome |
+| 6 | Semáforo + fila com 503 | OCR/PDF são CPU-bound; sem limite, todas as requisições ficam lentas | `api.py:60-63,170-175,199`; `test_api.py:159-168,194-203` | Rejeita requisição em vez de enfileirar indefinitely |
+| 7 | Valida assinatura (magic bytes) e usa só o basename | Extensão fornecida pelo cliente não é confiável | `api.py:115-135,147`; `test_api.py:94-99,116-123` | Formatos novos exigem nova regra |
+| 8 | PDF é **rasterizado** antes de virar PDF de saída | Retângulo preto sobre a imagem garante que o texto não continue acessível embaixo | `web/src/App.ts:538-583` | Perde camada de texto (não pesquisável) e aumenta o arquivo |
+| 9 | Baseline chama a própria função da API | Evita que o gate aceite um item que a API descarta | `eval/baseline.py:159-178`; commit `85d90a8` | A métrica herda qualquer bug do detector |
+| 10 | Gate único `ci/verificar.py` | Um comando decide merge: sintaxe, testes, recall ≥ 99%, FP ≤ 2, build/lint, pip-audit, Trivy | `ci/verificar.py:70-223` | Depende de ferramentas locais (npm, pip-audit, trivy) |
+| 11 | Front sem JSX, só `createElement` | TypeScript puro, sem transformação de JSX no caminho | `web/src/App.ts:1-6`; `web/package.json` | Código de UI mais verboso |
+| 12 | Supply chain fixada | Lock com hash SHA-256, `--require-hashes`, ações por SHA, SBOM, cosign, deploy por digest | `README.md`; commits `592432e`, `3870e82`, `0fc1e74` | Atualização de dependência vira evento explícito |
+
+---
+
+## 8. Pontos fortes
+
+- **Privacidade por design:** o campo `texto` não existe no contrato (`test_api.py:70-71`).
+- **Testes de segurança, não só de felicidade:** nome sanitizado, assinatura falsa, erro sem vazamento de caminho, semaphore liberado após falha, contrato sem campos extras.
+- **Performance observável:** logs de duração de extração e detecção, sem PII (`api.py:203-219`).
+- **Decisões rastreáveis no git:** a sequência de commits conta a história — segurança → resiliência → baseline → monorepo → release.
+- **Correções de domínio bem documentadas:** CPF duplicado como RG (`detector.py:79-87`), cartão vs telefone com Luhn (`regex_parser.py:124-141`, `presidio_detector.py:114-119`), ruído de OCR no `@` (`regex_parser.py:11-20`).
+
+---
+
+## 9. Riscos e perguntas em aberto
+
+1. **Timeout pode ser insuficiente.** O front aborta em 90 s (`web/src/App.ts:257`), mas `OCR_TIMEOUT` é 60 s **por chamada** e `analisar_imagem` faz duas chamadas (`ocr_posicoes.py:19,42-49`) → até ~120 s. No caminho PDF, `_ocr_imagem` não passa timeout algum (`ocr.py:51-57`). *Pergunta: o que acontece com o semaphore se o cliente aborta no meio do OCR?*
+2. **Corpus não é versionado.** Sem `eval/corpus`, o gate avisa e segue (`ci/verificar.py:120-125`). CI verde pode significar "não medimos nada". *Pergunta: o runner de produção usa `--exigir-baseline`?*
+3. **Lógica de colisão duplicada.** `detector.py:82-93` resolve CPF/RG e CNPJ/cartão; `regex_parser.py:220-226` tem `remover_colisoes`, usado só no baseline (`eval/baseline.py:291-292`). Duas implementações podem divergir.
+4. **`from ... import *`** em `detector.py:3` e `presidio_detector.py:6` polui o namespace e atrapalha o "Find Usages" do PyCharm.
+5. **spaCy é carregado no import do módulo** (`presidio_detector.py:8-20`), inclusive para `/api/saude`. *Cold start e memória por worker.*
+6. **O usuário pode baixar sem censurar nada.** `revisar` é apenas visual (`web/src/App.ts:618-620`); `gerarArquivo` só pinta itens selecionados.
+7. **Texto não é redigido.** `web/src/App.ts:478-481` devolve o original e a tela avisa (`:714`). É um gap funcional explícito, não um bug escondido.
+
+---
+
+## 10. Validando no PyCharm (checklist)
+
+- [ ] Abrir este `STUDY_NOTES.md` → preview Mermaid no painel direito.
+- [ ] `Ctrl+Alt+H` em `identificar_dados_sensiveis` → conferir quem chama (API e baseline).
+- [ ] `Alt+F7` em `extrair_evidencias` → ver os 3 consumidores.
+- [ ] `Ctrl+Shift+T` em `api.py` → abrir `test_api.py`.
+- [ ] `Alt+9` → Git tool window; fazer blame em `ocr_posicoes.py:1-6` e abrir o commit `966160c`.
+- [ ] Debugar `test_api.TesteAnalise.test_texto_valido` (não `Shift+F9` em `api.py`) → ver §14.
+- [ ] Rodar `python -m unittest -v test_api` (ou `docker compose exec api ...`).
+- [ ] Tentar `python ci/verificar.py` e anotar quais avisos aparecem sem corpus local.
+
+---
+
+## 11. Próximos passos do estudo
+
+1. Confirmar hipótese 1 com um teste de integração com `OCR_TIMEOUT=1`.
+2. Ler `.github/workflows/release.yml` linha a linha e comparar com o gate local.
+3. Verificar se `eval/corpus` existe em algum ambiente e rodar `--exigir-baseline`.
+4. Medir tamanho do PDF antes/depois da rasterização com uma amostra real.
+5. Preparar a apresentação: 1 slide de contexto, 1 de sequência, 3 decisões com trade-off, 3 riscos.
+
+---
+
+## 12. Observabilidade — como ver a API trabalhando
+
+```bash
+docker compose ps
+docker compose logs -f api          # logs vivos do uvicorn
+docker compose logs -f web          # Vite/HMR
+docker compose exec api python -m unittest -v test_api
+docker stats                        # CPU e memória durante OCR
+```
+
+Chamando a API direto (pule o front):
+
+```bash
+curl.exe -i http://localhost:8000/api/saude
+curl.exe -i -F "arquivo=@teste.txt" http://localhost:8000/api/analisar
+```
+
+> No PowerShell, `curl` é alias de `Invoke-WebRequest`: use `curl.exe`.
+
+Linhas que o código já emite (`api.py:203-219`):
+
+```
+extracao concluida em 412 ms (87 palavras)
+deteccao concluida em 305 ms: regex=4 presidio=3 itens=2
+```
+
+### Lendo um log real
+
+```
+INFO: 127.0.0.1:47386 - "GET /api/saude HTTP/1.1" 200 OK
+2026-11-26 19:25:23,203 INFO privacydocs extracao concluida em 2 ms (0 palavras)
+2026-11-26 19:25:23,218 INFO privacydocs deteccao concluida em 15 ms: regex=7 presidio=5 itens=6
+INFO: 172.19.0.3:50314 - "POST /api/analisar HTTP/1.1" 200 OK
+```
+
+- Dois formatos: o `INFO: ip - "METHOD ..."` é o **access log do uvicorn**; o `timestamp INFO privacydocs ...` vem do logger de `api.py:21-29`.
+- `GET /api/saude` de **127.0.0.1** = HEALTHCHECK do próprio container (`Dockerfile:28-29`), não você.
+- `POST` de **172.19.0.3** = veio do container `web` pela rede bridge (proxy do Vite). Request do host viria do gateway da rede.
+- `2 ms (0 palavras)` = arquivo de **texto**, não imagem nem PDF: `extrair_texto` só fez `read_text()` (`ocr.py:90-91`) e `posicoes` é `None`.
+- `itens=6` > `presidio=5`: pelo menos um item **não passou pelo Presidio**. O caminho explícito é `emails_reparados` (`detector.py:94-99`), sempre com `revisar=True`. Confirme no Response.
+- Access log do POST aparece **depois** dos logs da aplicação porque o uvicorn escreve ao finalizar a resposta.
+- Os timestamps (`,203` → `,218`)confirmam os `15 ms` de detecção.
+
+### 🐛 Armadilha: `regex=7` é sempre 7
+
+`len(evidencias)` em `api.py:216` conta as **chaves do dicionário**, não os valores achados. `extrair_evidencias` (`regex_parser.py:229-238`) devolve exatamente 7 chaves. Esse número é constante e enganoso. Para medir candidatos de verdade:
+
+```python
+regex_total = sum(len(v) for v in evidencias.values())
+```
+
+Experimento do cache: enviar **a mesma imagem duas vezes**. A 2ª deve mostrar extração em ~0 ms (`api.py:166-188`).
+
+### Por que o arquivo enviado não aparece no disco
+
+- `tempfile.TemporaryDirectory()` (`api.py:180`) cria em `/tmp` dentro do container e **apaga ao sair do `with`**.
+- Em produção, `read_only: true` + `tmpfs /tmp` (`docker-compose.prod.yml:10-12`) reforçam: nada persiste.
+- O cache é em memória do **processo uvicorn**. `docker compose exec api python -c "import api; ..."` abre **outro processo** e vê cache vazio — para observar estado vivo, use log no processo que está servindo.
+
+### Log temporário (o compose monta `api.py` com `--reload`)
+
+Inserir logo após `api.py:167`:
+
+```python
+    logger.info(
+        "request: nome=%s ext=%s bytes=%d cache=%s",
+        nome, extensao, len(conteudo),
+        "HIT" if leitura is not None else ("MISS" if chave else "N/A"),
+    )
+```
+
+Nunca logar o conteúdo do arquivo — os testes `test_api.py:137-157` garantem que nem erro interno vaza para o cliente.
+
+---
+
+## 13. Apresentação final — roteiro de 7 minutos
+
+**Tese:** a separação API/front não é moda, é privacidade. O documento nunca volta do servidor.
+
+### 0:00–1:00 — O problema (sem código)
+
+Antes, anonimizar significava enviar o documento inteiro a um serviço e confiar que ele apagaria as cópias. Aqui a API devolve **onde** está o dado, nunca o dado no contexto do documento. Evidência: `test_api.py:70-71`.
+
+### 1:00–2:00 — O mapa
+
+Mostre o `flowchart` da seção 2. Frase: *"Quatro módulos, um contrato, dois donos de responsabilidade: a API detecta, o navegador redige."*
+
+### 2:00–3:30 — O fluxo real
+
+DevTools no `localhost:5173` → `POST /api/analisar` → aba Response. Mostre os 6 itens e o `revisar: true` no e-mail.
+
+### 3:30–5:00 — Três decisões com trade-off
+
+1. **Interseção regex ∩ Presidio** — menos falso positivo, mais perda de recall (`detector.py:34-101`).
+2. **Leitura única do OCR** — de até 6 chamadas para 2 (`ocr_posicoes.py:1-6`; commit `966160c`).
+3. **PDF rasterizado** — nada de texto acessível embaixo do retângulo; custo: arquivo maior e não pesquisável (`App.ts:538-583`).
+
+### 5:00–6:00 — A descoberta (momento maestria)
+
+Mostre o log real:
+
+```
+deteccao concluida em 41 ms: grupos_regex=6 candidatos_regex=6 presidio=5 itens=6
+```
+
+Três frases:
+
+> "O log dizia `regex=7`. Desconfiei: 7 é o número de chaves do dicionário, não de detecções. Troquei por grupos e candidatos — caiu para 6."
+
+> "Tínhamos 6 itens e só 5 entidades do Presidio. A diferença é o e-mail reparado: o OCR leu `(D` no lugar do `@`, e o detector aceita por regex puro com `revisar: true`."
+
+> "O ofício detectado não entra no baseline (`eval/baseline.py:175`). O gate mede CPF, CNPJ, cartão, RG e e-mail — mas não mede esse tipo."
+
+### 6:00–7:00 — Crítica e pergunta final
+
+- Corpus não versionado: CI pode passar sem medir recall (`ci/verificar.py:120-125`).
+- Front aborta em 90 s (`App.ts:257`) contra até 2×60 s de OCR (`ocr_posicoes.py:19,42-49`).
+- **Pergunta para encerrar:** *"Vocês medem recall do número de ofício? E o que acontece com o semáforo se o cliente desiste no meio do OCR?"*
+
+### Fallback se a demo ao vivo falhar
+
+Print do log + screenshot da Response. Nada de "acho que funciona": evidência guardada.
+
+### O que NÃO fazer
+
+Não ler código em voz alta. Não dizer "o Copilot achou". Não prometer que o texto é redigido — ele só é sinalizado (`App.ts:478-481`).
+
+---
+
+## 14. Debug no PyCharm — como ler a tela
+
+### Por que o `Shift+F9` em `api.py` não parou
+
+O console mostrou:
+
+```
+debugpy listening on 127.0.0.1:64990
+Python 3.13.14 ... on win32
+```
+
+- `64990` é a porta do **debugger do PyCharm**, não a da API (8000).
+- `win32` é o seu Windows. O uvicorn que atende o upload roda em **outro processo, dentro do Linux do container**.
+- `api.py` só **define** `app` e funções. Ninguém chama `analisar()` ao importar → o breakpoint nunca é avaliado.
+
+Por isso `Threads & Variables` ficou vazio: ele só é preenchido quando a execução está **suspensa**.
+
+### Onde o breakpoint aparece
+
+| Painel | Aparece? |
+|---|---|
+| Gutter do editor (bolinha ao lado do número da linha) ✅ vermelho = ativo | sim |
+| `Ctrl+Shift+F8` → View Breakpoints | sim |
+| `Threads & Variables` | **só quando a execução parou** |
+
+Pare a sessão inútil com `Shift+F5`.
+
+### Ambiente local pronto (Windows + Python da Microsoft Store)
+
+O `python -m venv` falha porque o `venvlauncher.exe` está dentro de `WindowsApps` (protegido). Usei `virtualenv`, que contorna isso. O lock também é Linux-only: `uvloop` foi removido e o install rodou com `--no-deps` (todas as dependências já estão listadas no lock).
+
+Interpretador do PyCharm:
+
+```
+C:\Users\felps\Documents\redator-de-dados-sensiveis\.venv\Scripts\python.exe
+```
+
+`Ctrl+Alt+S → Project → Python Interpreter → Add Interpreter → Add Local → Existing`.
+
+### Debug que para com certeza: o teste
+
+O `TestClient` chama `analisar()` **no mesmo processo**, então o breakpoint dispara:
+
+1. Coloque o breakpoint em `evidencias = extrair_evidencias(texto)` (`Ctrl+F` → `inicio_deteccao`; as linhas mudaram após `contar_evidencias`).
+2. Abra `test_api.py` → botão direito em `test_texto_valido` → **Debug**.
+3. `Threads & Variables` enche com `analisar → _run_sync_endpoint → anyio → ...`.
+4. Na aba **Variables**: `nome`, `extensao`, `conteudo`, `chave`, `leitura`, `texto`. `evidencias` **ainda não existe** — nasce na linha onde você parou (o mesmo erro de escopo de antes, visto ao vivo).
+5. `F8` executa a linha → `evidencias` aparece.
+6. `Alt+F8` → `(time.perf_counter() - inicio) * 1000` → tempo de **extração**.
+7. Mais 3× `F8` → `Alt+F8` → `(time.perf_counter() - inicio_deteccao) * 1000` → tempo de **detecção**.
+8. `F9` libera a requisição.
+
+Atalhos: `F8` step over · `F7` step into · `Shift+F8` step out · `F9` resume · `Alt+F8` evaluate · `Ctrl+F8` toggle breakpoint.
+
+### Alternativa sem debugger: `pdb`
+
+O `TestClient` executa `analisar()` numa **thread do anyio**, e o `pdb` só instrumenta a thread atual. Por isso é preciso propagar o trace para novas threads:
+
+```powershell
+.\.venv\Scripts\python.exe -m pdb -c "b C:\Users\felps\Documents\redator-de-dados-sensiveis\api.py:222" -m unittest test_api.TesteAnalise.test_texto_valido --quiet
+```
+
+No primeiro prompt `(Pdb)`:
+
+```
+!import threading, sys; threading.settrace(sys.gettrace())
+c
+```
+
+O `!` executa Python de verdade; `sys.gettrace()` devolve a função do próprio pdb. Depois disso o breakpoint em `api.py:222` (`evidencias = extrair_evidencias(texto)`) dispara.
+
+Comandos úteis no prompt:
+
+| Comando | Efeito |
+|---|---|
+| `p expressao` | imprime o valor (`p texto`, `p len(evidencias)`) |
+| `n` | executa a linha e vai para a próxima (step over) |
+| `s` | entra na função (step into) |
+| `c` | continua até o próximo breakpoint / fim |
+| `w` | mostra a pilha de chamadas |
+| `l` | lista o código ao redor |
+| `q` | sai (use **só depois** do teste terminar) |
+
+Sequência no breakpoint:
+
+```
+p nome                                      # 'teste.txt'
+p extensao                                  # '.txt'
+p len(conteudo)                             # 50
+p chave                                     # None (texto não tem cache)
+p texto                                     # 'CPF: ...'
+p len(evidencias)                           # NameError — ainda não nasceu
+n                                           # executa a linha
+p len(evidencias)                           # 7 (são 7 chaves!)
+p (time.perf_counter() - inicio) * 1000     # tempo de extração
+n
+n
+n
+p (time.perf_counter() - inicio_deteccao) * 1000   # tempo de detecção
+c                                           # deixa o teste terminar
+```
+
+Se der `q` no meio da requisição, o `anyio` propaga `BdbQuit` e o teste falha — não é bug do código.
+
+Forma mais simples (modifica o arquivo): colocar `breakpoint()` direto em `api.py:222` e rodar o teste normal. **Remova depois**, senão o uvicorn do Docker também vai parar no upload.
+
+### `pdb` dentro do container
+
+Com `breakpoint()` no `api.py` montado (o `--reload` pega):
+
+```bash
+docker compose attach api
+```
+
+Faça o upload e no terminal:
+
+```
+p texto
+p len(conteudo)
+c
+```
+
+Para soltar sem matar o container: `Ctrl+P`, depois `Ctrl+Q`.
+
+### Verificação local já feita
+
+```bash
+.\.venv\Scripts\python.exe -m unittest -v test_api.TesteMetricaDeLog test_api.TesteAnalise.test_texto_valido
+# Ran 3 tests ... OK
+```
+
+> No Windows, `tqdm` pode avisar que falta `colorama` — é opcional. Os testes de imagem que chamam Tesseract exigem o binário instalado; os testes de texto não.
+
+### 🛑 Erro do debugger com spaCy/Cython (Python 3.13)
+
+Ao dar Debug no teste, o runner morre antes de rodar:
+
+```
+AssertionError: <code object _call_with_frames_removed ...> != <code object PyInit_multitask ... file "spacy/pipeline/multitask.pyx">
+KeyError: (1, '...spacy\\pipeline\\multitask.pyx', <code object PyInit_multitask ...>)
+```
+
+Não é erro do seu código: é o `debugpy` do PyCharm usando `sys.monitoring` (PEP 669) em cima de módulos **Cython (`.pyx`)** do spaCy no Python 3.13. Fora do debugger o mesmo teste passa.
+
+**Contorno:** desligar o `sys.monitoring` do debugger.
+
+`Run → Edit Configurations...` → selecione a config de unittest do `test_texto_valido` → **Environment variables** → `+`:
+
+```
+PYDEVD_USE_SYS_MONITORING = 0
+```
+
+Aplique e rode o Debug de novo. O valores aceitos pelo `pydevd_constants.py:207-220` são `0`, `false` ou `no` (maiúsculas não importam).
+
+Se a config não aparecer na lista, crie uma: `+ → Python tests → Unittest`, Target = `test_api.TesteAnalise.test_texto_valido`, e adicione a variável antes de salvar.
+
+> Isso **não** muda a aplicação: só a forma como o PyCharm instrumenta o processo. O container e o `python -m unittest` normal continuam iguais.
+
+---
+
+## 15. Hotfixes de estabilização (branch `hotfix/scanner-estabilizacao`)
+
+Oito commits, um por item, cada um com teste de regressão escrito **antes** da correção e confirmado falhando, seguido de `python ci/verificar.py --web web` passando (`recall=99% fp=2`). Nenhum push nem PR foi feito nesta rodada; a tag `v1.0.0` em `0fc1e74` permanece intocada.
+
+| Item | O que corrigia | Arquivos | Teste de regressão |
+|---|---|---|---|
+| 1 | Módulos novos (`censura.py`, `dominios.py`, `perfis.py`) não eram copiados na imagem nem no volume de dev | `Dockerfile`, `docker-compose.yml`, `ci/test_dockerfile.py`, `ci/verificar.py` | `TesteImagemDaApi` |
+| 2 | OCR não rodava em scan que ainda tem texto nativo no rodapé | `ocr.py`, `test_api.py` | `TesteExtracaoDeTexto` |
+| 3 | Upload grande recebia 422 em vez de 413; Nginx sem `client_max_body_size`; front sem mensagem de 413 | `api.py`, `web/nginx.conf`, `web/vite.config.ts`, `web/src/lib/redactor/api.ts`, `test_api.py`, `ci/test_workflows.py` | `TesteLimiteDeCorpo`, `TesteConfiguracaoDoProxy` |
+| 4 | CNPJ alfanumérico (`12.ABC.345/01DE-35`) era destruído pelo mapa de OCR | `regex_parser.py`, `test_api.py` | `TesteCnpjAlfanumerico` |
+| 5 | Palavras como "pelo"/"revisar"/"modelo" serviam de contexto de bandeira de cartão | `regex_parser.py`, `test_api.py` | `TesteContextoDeCartao` |
+| 6 | Arquivos de texto só liam UTF-8; bytes inválidos não eram rejeitados com 400 | `ocr.py`, `api.py`, `test_api.py` | `TesteDecodificacaoDeTexto` |
+| 7 | Sem teto de itens/dados em `/api/censurar`; MIME vinha do `content-type` do cliente | `api.py`, `test_api.py` | `TesteLimitesDeCensura` |
+| 8 | Dados confirmados por regex/Presidio vazavam para o provedor de IA | `ia_contexto.py`, `api.py`, `test_api.py` | `TesteMascaramentoParaIa` |
+
+**Itens adicionais fechados nesta rodada (não estavam na lista original de oito):**
+
+- **Span de dados confirmados** (`api.py:spans_confirmados`): `re.finditer` cobre todas as ocorrências de um dado repetido, e para CNPJ normalizado varre `PADRAO_CNPJ` + `PADRAO_CNPJ_RUIDOSO` sobre o texto, normalizando cada match para comparar com o dado confirmado. Fecha o vazamento para o provedor quando o mesmo dado aparece mais de uma vez.
+- **Email seguido de ponto final** (`regex_parser.py:PADRAO_EMAIL`): lookahead passou de `(?![\w.-])` para `(?![\w-]|\.[\w-])`, permitindo ponto final isolado sem quebrar domínios compostos como `.com.br`.
+
+**Gate após todos os itens:** `python ci/verificar.py --web web` → `exit=0`, **TODAS AS VERIFICAÇÕES PASSARAM**, 109 testes, `recall=99% fp=2`.
+
+Não houve push nem PR nesta rodada. Após o push da branch, revisar os itens remanescentes da lista anterior (OCR com timeout/páginas, limite 20 MB em corpo chunked, Content-Disposition do nome do arquivo, cabeçalhos de segurança do Nginx, README/STUDY_NOTES — já atualizados — e organização de zips).

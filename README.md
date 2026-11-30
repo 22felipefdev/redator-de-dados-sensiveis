@@ -2,9 +2,10 @@
 
 Monorepo com a API e a interface web do scanner.
 
-- **API (FastAPI):** recebe PDF, imagem ou texto e **apenas detecta** dados sensíveis.
+- **API (FastAPI):** recebe PDF, imagem ou texto e detecta dados sensíveis; `POST /api/censurar` aplica a redação de fato no servidor (tarja preta em imagens/PDFs, texto removido).
 - **Front (React):** mostra a prévia, separa o que regex/Presidio decidiu das sugestões da IA (sempre desmarcadas) e aplica a redação **no navegador**, com `pdf.js` e `pdf-lib`.
 - **Runtime determinístico por padrão:** regex + Presidio + Tesseract. A IA de contexto é opt-in (`IA_CONTEXTO=1`), nunca cria ou corrige dados, e as referências LGPD são anexadas pela API.
+- **Hotfixes de estabilização (branch `hotfix/scanner-estabilizacao`):** OCR em scan com texto nativo, CNPJ alfanumérico, contexto de cartão por palavra inteira, decodificador único UTF-8/cp1252, tetos de itens/dados e MIME por extensão, bloqueio 413 no proxy e na API, e mascaramento de dados confirmados antes de enviar ao provedor de IA.
 
 A API não devolve o documento: responde com os trechos detectados, classificação, risco, sinalização de revisão e — para imagens/PDFs digitalizados — as posições das palavras para o navegador pintar a redação.
 
@@ -96,6 +97,8 @@ Sem Docker, defina as duas variáveis no terminal antes do `uvicorn`. As sugest�
 
 A chamada ao modelo tem limite duro de **60 s** (`IA_TEMPO_TOTAL`): se o provedor demorar mais, a API devolve `itens` sem sugestões contextuais em vez de prender a resposta. A resposta que chegar depois fica em cache por conteúdo: reenviar o mesmo documento não gasta cota nem repete a espera. O front mostra um aviso próprio após 12 s e aborta em 90 s.
 
+**Privacidade da IA contextual:** antes de enviar ao provedor, a API cobre com `█` todos os trechos já decididos por regex/Presidio (incluindo repetições e formas escritas de CNPJ), preservando índices e quebras de linha. O modelo nunca recebe CPF, CNPJ, RG, cartão, e-mail nem número de ofício confirmados — recebe apenas o resto do texto com essas áreas mascaradas, e sugestões sobreposta a uma área confirmada são descartadas pelo servidor. Só o que sobrar depois da máscara pode sair para o provedor; a escolha final continua sendo do cliente (`selecionar_por_padrao: false` e `revisar: true`).
+
 O adaptador aceita qualquer endpoint compatível com OpenAI. O padrão continua sendo o OpenRouter; se a cota diária acabar (HTTP 429), o log avisa e, sem créditos, ela reinicia às **21:00 (Brasília)**. Criar outra chave ou conta não aumenta o limite: o OpenRouter governa a cota globalmente.
 
 Opções para testar sem depender dessa cota:
@@ -151,7 +154,13 @@ O modo `live` **não** entra no gate do CI, que precisa continuar determinístic
 | Rota | Uso |
 | --- | --- |
 | `GET /api/saude` | verificação de vida (`{"status":"ok"}`) |
-| `POST /api/analisar` | upload multipart em `arquivo`; resposta `AnaliseResponse` |
+| `POST /api/analisar` | upload multipart em `arquivo`; resposta `AnaliseResponse` (detecção) |
+| `POST /api/censurar` | upload multipart + `itens` + `perfil` + `niveis`; aplica a redação real e irreversível no servidor |
+
+Limites de `POST /api/censurar` (configuráveis por ambiente):
+- `MAX_ITENS_CENSURA` — máximo de itens por requisição (padrão: `500`).
+- `MAX_TAMANHO_DADO` — máximo de caracteres por `dado` (padrão: `200`).
+- `TAMANHO_MAXIMO` — tamanho do corpo enviado (padrão: `20 MiB`); rejeitado com `413` antes do parsing, tanto no Nginx do front quanto no middleware da API.
 
 ```json
 {
