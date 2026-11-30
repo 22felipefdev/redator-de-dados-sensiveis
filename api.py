@@ -1,6 +1,5 @@
 """API HTTP do scanner. O OCR/Presidio continuam exatamente os mesmos."""
 import functools
-import hashlib
 import json
 import logging
 import os
@@ -8,7 +7,6 @@ import re
 import tempfile
 import threading
 import time
-from collections import OrderedDict
 from pathlib import Path
 from urllib.parse import quote, unquote
 
@@ -146,7 +144,6 @@ EXTENSOES_ACEITAS = EXTENSOES_TEXTO | EXTENSOES_IMAGEM | {".pdf"}
 TAMANHO_MAXIMO = 20 * 1024 * 1024  # 20 MiB
 MAX_ITENS_CENSURA = max(1, int(os.getenv("MAX_ITENS_CENSURA", "500")))
 MAX_TAMANHO_DADO = max(1, int(os.getenv("MAX_TAMANHO_DADO", "200")))
-CACHE_MAXIMO = 64  # entradas em memória; nada de PII gravado em disco
 
 # O tipo da resposta nunca vem do cabeçalho enviado pelo cliente.
 TIPOS_MIME = {
@@ -194,19 +191,6 @@ IA_CONTEXTO = os.getenv("IA_CONTEXTO", "0").strip().lower() in {
     "1", "true", "sim", "on", "yes",
 }
 
-
-def _versao_ocr():
-    """Invalida o cache quando o pré-processamento ou o OCR mudar."""
-    digest = hashlib.sha1()
-    for nome in ("ocr.py", "ocr_posicoes.py"):
-        caminho = Path(__file__).with_name(nome)
-        if caminho.exists():
-            digest.update(caminho.read_bytes())
-    return digest.hexdigest()[:8]
-
-
-VERSAO_CACHE = _versao_ocr()
-_cache: OrderedDict[str, dict] = OrderedDict()
 
 MENSAGEM_INVALIDO = "Arquivo inválido ou formato não suportado."
 
@@ -279,10 +263,6 @@ class AnaliseResponse(BaseModel):
     perfis: list[PerfilResponse] = Field(default_factory=list)
     # P3: o front avisa "sugestões indisponíveis" sem perguntar nada de IA.
     ia_contexto_disponivel: bool = False
-
-
-def _chave_cache(conteudo: bytes) -> str:
-    return hashlib.sha256(conteudo).hexdigest() + VERSAO_CACHE
 
 
 def _compara_trecho(valor: str) -> str:
@@ -453,45 +433,36 @@ def analisar(arquivo: UploadFile = File(...)):
         raise HTTPException(400, MENSAGEM_INVALIDO)
 
     # Rotas síncronas rodam em thread pool: limitamos quantas fazem OCR/PDF ao mesmo tempo.
+    # O resultado do OCR contém dado sensível e não pode sobreviver à requisição:
+    # cada upload é lido de novo, sem cache em memória.
     inicio = time.perf_counter()
-    chave = _chave_cache(conteudo) if extensao in EXTENSOES_IMAGEM else None
-    leitura = _cache.get(chave) if chave else None
-
-    if leitura is None:
-        if not _limite_ocr.acquire(timeout=FILA_ESPERA):
-            raise HTTPException(
-                503,
-                "Servidor ocupado. Tente novamente em instantes.",
-                headers={"Retry-After": str(max(1, int(FILA_ESPERA)))},
-            )
-        try:
-            # Outra request pode ter preenchido o cache enquanto esperávamos na fila.
-            leitura = _cache.get(chave) if chave else None
-            if leitura is None:
-                with tempfile.TemporaryDirectory() as temporario:
-                    caminho = Path(temporario) / f"entrada{extensao}"
-                    caminho.write_bytes(conteudo)
-                    if extensao in EXTENSOES_IMAGEM:
-                        leitura = analisar_imagem(caminho)
-                        _cache[chave] = leitura
-                        _cache.move_to_end(chave)
-                        while len(_cache) > CACHE_MAXIMO:
-                            _cache.popitem(last=False)
-                    else:
-                        leitura = {
-                            "texto": extrair_texto(caminho),
-                            "posicoes": None,
-                        }
-        except prazo.LimiteDeTempoError:
-            raise
-        except TextoGrandeDemaisError as erro:
-            raise HTTPException(413, str(erro)) from None
-        except Exception:
-            # Detalhes ficam no servidor; o cliente não recebe caminhos nem versões.
-            logger.exception("Falha ao extrair texto de extensão %s", extensao)
-            raise HTTPException(500, "Não foi possível ler o arquivo.") from None
-        finally:
-            _limite_ocr.release()
+    if not _limite_ocr.acquire(timeout=FILA_ESPERA):
+        raise HTTPException(
+            503,
+            "Servidor ocupado. Tente novamente em instantes.",
+            headers={"Retry-After": str(max(1, int(FILA_ESPERA)))},
+        )
+    try:
+        with tempfile.TemporaryDirectory() as temporario:
+            caminho = Path(temporario) / f"entrada{extensao}"
+            caminho.write_bytes(conteudo)
+            if extensao in EXTENSOES_IMAGEM:
+                leitura = analisar_imagem(caminho)
+            else:
+                leitura = {
+                    "texto": extrair_texto(caminho),
+                    "posicoes": None,
+                }
+    except prazo.LimiteDeTempoError:
+        raise
+    except TextoGrandeDemaisError as erro:
+        raise HTTPException(413, str(erro)) from None
+    except Exception:
+        # Detalhes ficam no servidor; o cliente não recebe caminhos nem versões.
+        logger.exception("Falha ao extrair texto de extensão %s", extensao)
+        raise HTTPException(500, "Não foi possível ler o arquivo.") from None
+    finally:
+        _limite_ocr.release()
 
     prazo.verificar()
     texto = leitura["texto"]

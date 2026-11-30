@@ -4,14 +4,12 @@ A IA apenas sugere trechos literais do texto; a decisão final continua sendo
 regex/Presidio. Qualquer falha de configuração, rede ou validação devolve []
 para não derrubar a análise.
 """
-import hashlib
 import logging
 import os
 import queue
 import re
 import threading
 import time
-from collections import OrderedDict
 from typing import Literal
 
 from dotenv import load_dotenv
@@ -37,11 +35,6 @@ MAX_SUGESTOES = 20
 # Só um prefixo vai ao provedor: custo e volume de dado pessoal fora da infra
 # têm teto próprio, menor que o limite de processamento local do Presidio.
 IA_MAX_CARACTERES = max(1, int(os.getenv("IA_MAX_CARACTERES", "20000")))
-# Mudar as regras do prompt precisa invalidar o cache sem reiniciar a API.
-VERSAO_PROMPT = 3
-CACHE_MAXIMO = 64
-_cache: OrderedDict[str, list[dict]] = OrderedDict()
-_cache_lock = threading.Lock()
 
 
 def chave_api() -> str:
@@ -454,36 +447,15 @@ def _consultar(
     return _validar(resposta.sugestoes, original, spans_confirmados)
 
 
-def _chave_cache(texto: str) -> str:
-    """Cache por conteúdo e versão das regras, sem gastar cota de novo."""
-    return hashlib.sha256(
-        f"{VERSAO_PROMPT}\0{texto}".encode("utf-8")
-    ).hexdigest()
-
-
-def _guardar_cache(chave: str, resultado: list[dict]) -> None:
-    with _cache_lock:
-        _cache[chave] = resultado
-        _cache.move_to_end(chave)
-        while len(_cache) > CACHE_MAXIMO:
-            _cache.popitem(last=False)
-
-
 def _consultar_com_limite(
     texto: str,
     api_key: str,
     spans_confirmados: list[tuple[int, int]] = (),
 ) -> list[dict]:
-    """Impõe prazo total e guarda o resultado mesmo se ele chegar depois."""
-    # O cache chaveia o que foi enviado: dois documentos com os mesmos dados
-    # confirmados e o mesmo contexto não gastam cota duas vezes.
+    """Impõe prazo total e descarta resposta que chegar depois do limite."""
+    # Nada do documento (nem o texto mascarado enviado) sobrevive à requisição:
+    # cada chamada consulta o provedor de novo, sem cache em memória.
     texto_para_ia = _texto_para_ia(texto, spans_confirmados)
-    chave = _chave_cache(texto_para_ia)
-    with _cache_lock:
-        if chave in _cache:
-            _cache.move_to_end(chave)
-            logger.info("IA contextual reaproveitada do cache.")
-            return _cache[chave]
 
     caixa: queue.Queue[list[dict]] = queue.Queue(maxsize=1)
 
@@ -504,8 +476,6 @@ def _consultar_com_limite(
                 logger.exception("Falha na IA contextual; seguindo sem sugestões.")
             caixa.put([])
             return
-        # Falha não entra no cache; só resposta válida (inclusive vazia) entra.
-        _guardar_cache(chave, resultado)
         caixa.put(resultado)
 
     inicio = time.perf_counter()
@@ -515,7 +485,7 @@ def _consultar_com_limite(
 
     if tarefa.is_alive():
         logger.warning(
-            "IA contextual excedeu %.1f s; resposta tardia ficará em cache.",
+            "IA contextual excedeu %.1f s; resposta tardia foi descartada.",
             TEMPO_TOTAL,
         )
         return []
