@@ -449,7 +449,100 @@ class TesteEmailPontoFinal(unittest.TestCase):
         self.assertIn("joao@exemplo.com.br", evidencias.get("emails", []))
 
 
-class TesteLimitesDeCensura(unittest.TestCase):
+class TesteOcrLimites(unittest.TestCase):
+    """OCR precisa de timeout, teto de páginas/pixels e menos chamadas ao Tesseract."""
+
+    def test_pytesseract_recebe_timeout_em_todas_as_chamadas(self):
+        imagem = Image.new("RGB", (200, 100), "white")
+        chamadas = []
+
+        def capturar_data(*args, **kwargs):
+            chamadas.append(kwargs)
+            return {"text": ["CPF"], "conf": ["95"], "left": [0], "top": [0],
+                     "width": [50], "height": [20], "block_num": [1], "par_num": [1],
+                     "line_num": [1], "word_num": [1]}
+
+        def capturar_string(*args, **kwargs):
+            chamadas.append(kwargs)
+            return "CPF: 123.456.789-09"
+
+        with (
+            patch.object(pytesseract, "image_to_data", side_effect=capturar_data),
+            patch.object(pytesseract, "image_to_string", side_effect=capturar_string),
+        ):
+            ocr._ocr_imagem(imagem)
+
+        self.assertTrue(chamadas, "pytesseract não foi chamado")
+        for kwargs in chamadas:
+            self.assertIn("timeout", kwargs, f"timeout ausente em {kwargs}")
+
+    def test_ocr_deriva_texto_do_image_to_data_sem_chamar_image_to_string(self):
+        imagem = Image.new("RGB", (200, 100), "white")
+        chamadas_string = []
+
+        def capturar_data(*args, **kwargs):
+            return {"text": ["CPF", "123.456.789-09"], "conf": ["95", "95"],
+                    "left": [0, 60], "top": [0, 0], "width": [50, 120],
+                    "height": [20, 20], "block_num": [1, 1], "par_num": [1, 1],
+                    "line_num": [1, 1], "word_num": [1, 2]}
+
+        def capturar_string(*args, **kwargs):
+            chamadas_string.append(kwargs)
+            return "qualquer texto"
+
+        with (
+            patch.object(pytesseract, "image_to_data", side_effect=capturar_data),
+            patch.object(pytesseract, "image_to_string", side_effect=capturar_string),
+        ):
+            resultado = ocr._ocr_imagem(imagem)
+
+        self.assertEqual(resultado, "CPF 123.456.789-09")
+        self.assertEqual(chamadas_string, [], "image_to_string não deveria ser chamado")
+
+    def test_tesseract_erro_de_timeout_propaga_com_mensagem_clara(self):
+        imagem = Image.new("RGB", (200, 100), "white")
+
+        def estoura_timeout(*args, **kwargs):
+            raise pytesseract.TesseractError(2, "Tesseract process timed out")
+
+        with patch.object(
+            pytesseract, "image_to_data", side_effect=estoura_timeout
+        ):
+            with self.assertRaises(RuntimeError) as contexto:
+                ocr._ocr_imagem(imagem)
+        self.assertIn("prazo", str(contexto.exception).lower())
+
+    def test_pdf_acima_de_max_paginas_e_rejeitado(self):
+        # Cria um PDF com mais páginas que o teto (50 por padrão).
+        paginas = ["Página de teste."] * (ocr.MAX_PAGINAS_OCR + 1)
+        pdf = pdf_texto(*paginas)
+        with tempfile.TemporaryDirectory() as diretorio:
+            caminho = Path(diretorio) / "muitas_paginas.pdf"
+            caminho.write_bytes(pdf)
+            with self.assertRaises(ValueError) as contexto:
+                ocr.extrair_texto(caminho)
+        self.assertIn(str(ocr.MAX_PAGINAS_OCR), str(contexto.exception))
+
+    def test_pagina_acima_do_teto_de_pixels_e_rejeitada(self):
+        from unittest.mock import MagicMock
+
+        pagina_falsa = MagicMock()
+        pagina_falsa.width = 4000
+        pagina_falsa.height = 4000
+        pagina_falsa.extract_text.return_value = None
+        pagina_falsa.images = []
+        pagina_falsa.to_image.return_value.original = Image.new("RGB", (100, 100), "white")
+
+        pdf_falso = MagicMock()
+        pdf_falso.__enter__.return_value = pdf_falso
+        pdf_falso.pages = [pagina_falsa]
+        pdf_falso.__len__.return_value = 1
+
+        with patch.object(pdfplumber, "open", return_value=pdf_falso):
+            with self.assertRaises(ValueError) as contexto:
+                ocr.extrair_texto("qualquer.pdf")
+        self.assertIn(str(ocr.MAX_PIXELS_PAGINA), str(contexto.exception))
+
     def _itens_manter(self, quantidade: int) -> str:
         # Perfil interno com todos os níveis em "manter": chega ao caminho
         # "sem itens selecionados" sem precisar censurar de fato.

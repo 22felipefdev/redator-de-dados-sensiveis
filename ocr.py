@@ -2,6 +2,16 @@
 import os
 from pathlib import Path
 
+# Teto de páginas rasterizadas por PDF (evita OCR em documentos gigantes).
+MAX_PAGINAS_OCR = max(1, int(os.getenv("MAX_PAGINAS_OCR", "50")))
+# Teto de pixels por página em PDF (evita OCR em páginas de alta resolução
+# que explodem o tempo e a memória do Tesseract).
+MAX_PIXELS_PAGINA = max(
+    1, int(os.getenv("MAX_PIXELS_PAGINA", str(3000 * 4000)))
+)
+# Prazo duro (segundos) para cada chamada ao Tesseract.
+TESSERACT_TIMEOUT = max(1, int(os.getenv("TESSERACT_TIMEOUT", "30")))
+
 
 def _preparar_imagem(imagem):
     """Corrige orientação EXIF e melhora tamanho/contraste sem dependências extras."""
@@ -53,7 +63,12 @@ def _imagens_cobrem_pagina(pagina) -> bool:
 
 
 def _ocr_imagem(imagem, idioma="por"):
-    """Executa Tesseract. TESSERACT_CMD pode apontar para tesseract.exe no Windows."""
+    """Executa Tesseract. TESSERACT_CMD pode apontar para tesseract.exe no Windows.
+
+    O texto é derivado do próprio `image_to_data` (metade das chamadas do
+    Tesseract: 2 por imagem em vez de 4). Cada chamada tem `timeout=` para
+    evitar que um documento travado prenda o worker para sempre.
+    """
     try:
         import pytesseract
     except ImportError as erro:
@@ -67,30 +82,45 @@ def _ocr_imagem(imagem, idioma="por"):
         pytesseract.pytesseract.tesseract_cmd = executavel
 
     try:
-        # Layouts de documento e fotos com texto espalhado podem exigir segmentações
-        # diferentes. Tentamos ambas e preferimos a que tem maior confiança média.
-        # A confiança é apenas uma heurística; números críticos ainda devem ser revistos.
         candidatos = []
         for psm in (3, 11):
             dados = pytesseract.image_to_data(
-                imagem, lang=idioma, config=f"--oem 3 --psm {psm}",
+                imagem,
+                lang=idioma,
+                config=f"--oem 3 --psm {psm}",
                 output_type=pytesseract.Output.DICT,
+                timeout=TESSERACT_TIMEOUT,
             )
-            texto_com_formatacao = pytesseract.image_to_string(
-                imagem, lang=idioma, config=f"--oem 3 --psm {psm}"
-            ).strip()
             palavras = [
                 (texto or "").strip()
                 for texto in dados["text"]
                 if (texto or "").strip()
             ]
             confiancas = [
-                float(valor) for texto, valor in zip(dados["text"], dados["conf"])
+                float(valor)
+                for texto, valor in zip(dados["text"], dados["conf"])
                 if (texto or "").strip() and str(valor) not in {"-1", "-1.0"}
             ]
             if palavras:
                 score = sum(confiancas) / len(confiancas) if confiancas else 0
-                candidatos.append((score, texto_com_formatacao))
+                # Reconstruí o texto da linha a partir das caixas de dados,
+                # preservando a ordem de leitura do Tesseract.
+                linhas: dict[int, list[str]] = {}
+                for texto, bloco, par, linha in zip(
+                    dados["text"],
+                    dados["block_num"],
+                    dados["par_num"],
+                    dados["line_num"],
+                ):
+                    texto = (texto or "").strip()
+                    if not texto:
+                        continue
+                    chave = (bloco, par, linha)
+                    linhas.setdefault(chave, []).append(texto)
+                texto_reconstruido = "\n".join(
+                    " ".join(palavras_linha) for palavras_linha in linhas.values()
+                ).strip()
+                candidatos.append((score, texto_reconstruido))
         if candidatos:
             return max(candidatos, key=lambda item: item[0])[1]
         return ""
@@ -101,6 +131,12 @@ def _ocr_imagem(imagem, idioma="por"):
             "TESSERACT_CMD apontando para tesseract.exe."
         ) from erro
     except pytesseract.TesseractError as erro:
+        mensagem = str(erro)
+        if "timed out" in mensagem.lower():
+            raise RuntimeError(
+                f"OCR excedeu o prazo de {TESSERACT_TIMEOUT} s por chamada. "
+                "Reduza a resolução da imagem ou aumente TESSERACT_TIMEOUT."
+            ) from erro
         raise RuntimeError(
             f"Falha no OCR. Confirme se o idioma '{idioma}' está instalado no Tesseract."
         ) from erro
@@ -127,7 +163,19 @@ def extrair_texto(caminho, idioma="por"):
 
         textos = []
         with pdfplumber.open(arquivo) as pdf:
+            total_paginas = len(pdf.pages)
+            if total_paginas > MAX_PAGINAS_OCR:
+                raise ValueError(
+                    f"PDF tem {total_paginas} páginas; o máximo é {MAX_PAGINAS_OCR}."
+                )
             for numero, pagina in enumerate(pdf.pages, start=1):
+                largura = float(pagina.width or 0)
+                altura = float(pagina.height or 0)
+                if largura * altura > MAX_PIXELS_PAGINA:
+                    raise ValueError(
+                        f"Página {numero} tem {int(largura * altura)} pixels; "
+                        f"o máximo é {MAX_PIXELS_PAGINA}."
+                    )
                 texto = (pagina.extract_text() or "").strip()
                 # Algumas páginas podem ter texto e outras ser digitalizadas.
                 # Texto nativo curto não dispensa o OCR quando há imagem cobrindo
