@@ -14,7 +14,7 @@
 - A redação é aplicada no navegador para imagem/PDF; `/api/censurar` também existe para redação no servidor.
 - Não há **autenticação, autorização, tenant, auditoria persistente, retenção/apagamento formal** implementados no código da API.
 - `IA_CONTEXTO` é **opt-in**, desligado por padrão e fora do gate determinístico. Quando ligado, o texto **com os trechos confirmados mascarados por `█`** pode sair para provedor externo; sugestões sobrepostas a confirmados são descartadas. A auditoria do Copilot afirma “texto integral”, mas isso está desatualizado em relação ao código atual.
-- O adaptador atual será substituído no futuro por uma solução **licenciada**. A API já expõe apenas `ia_contexto_disponivel`; fornecedor, modelo e chave não aparecem na resposta nem na UI. A substituição deve preservar esse contrato, o mascaramento, o timeout, o campo `origem: "contexto"` e a regra de nunca pré-marcar sugestões.
+- A escolha e a contratação de eventual IA licenciada ficam com a **DPO**, fora do escopo técnico deste plano. O time mantém apenas o adaptador isolado e o contrato estável: a API expõe só `ia_contexto_disponivel`; fornecedor, modelo e chave não aparecem na resposta nem na UI; o mascaramento, o timeout, o campo `origem: "contexto"` e a regra de nunca pré-marcar sugestões permanecem como estão.
 - O corpus sintético local serve para o gate de recall/FP, mas **não é corpus representativo de documentos profissionais reais**.
 - CEP, CNH, título, PIS/NIS, NER local (`PERSON`/`LOCATION`) e CPF inválido rotulado já estão implementados. A auditoria do Copilot está desatualizada onde afirma que telefone, CEP, CNH ou dados bancários não existem. Ainda faltam, por exemplo, endereço completo, passaporte e validação/calibração mais ampla.
 - Existe verificação por página e falha fechada para página escaneada sem palavras reconhecidas, além de limites de OCR e tamanho de corpo.
@@ -25,7 +25,6 @@
 3. **Conformidade operacional:** trilha de auditoria sem PII, retenção e apagamento definidos, responsáveis e evidências.
 4. **Qualidade mensurável:** corpus versionado de documentos escaneados anonimizados, métricas por classe de dado e por página, execução periódica, testes de segurança/fuzzing/performance.
 5. **Fluxo de saída completo:** redação confiável para PDF/image e regra explícita para arquivos de texto (redação real ou recusa).
-6. **IA licenciada sob controle:** adaptador substituível, sem vazamento de fornecedor/modelo/chave, com aprovação formal de licença, região, retenção e finalidade antes do lançamento.
 
 ---
 
@@ -46,10 +45,8 @@ Cada passo abaixo tem **critério de aceite** que pode ser verificado por teste,
 | A7 | Separar ambientes e segredos (dev, homologação, produção) | Chaves e configurações nunca versionadas; `.env` fora do Git; segredos gerenciados pelo cofre corporativo | Política de segredos + varredura (Gitleaks) verde |
 | A8 | Proteger temporários por requisição com permissões restritas | Diretório `0700`, namespace por requisição, limpeza em sucesso/falha/crash, sem exposição entre tenants | Teste de permissões + revisão de código |
 | A9 | Exigir **consentimento/autorização por documento** se IA externa for usada | Sem aprovação explícita, a requisição com `IA_CONTEXTO=1` é rejeitada; política registra finalidade e categoria permitida | Teste de rota + registro de aprovação |
-| A10 | Substituir o adaptador pela **IA licenciada** sem mudar o contrato | Resposta continua com `origem: "contexto"`, `revisar: true` e `selecionar_por_padrao: false`; fornecedor, modelo e chave continuam fora de API/UI; máscara, timeout e descarte de sobreposições preservados | Teste de contrato com mock e com a licença + diff da resposta |
-| A11 | Formalizar licença/DPA da IA (quando externa) | Contrato cobre uso empresarial, região, retenção pelo fornecedor, ausência de treino com os dados e subprocessadores; modo on-prem/privado preferido quando disponível | Parecer DPO/Jurídico + contrato fora do repositório |
 
-**Status atual:** A3, A7 parcialmente atendidos; A1/A2 parcialmente (loopback + Nginx/headers/rate limit); A5/A6/A8/A9 pendentes de formalização e teste; A4/A11 dependem de decisão do DPO; A10 depende da licença e deve ser fechado antes do release.
+**Status atual:** A1 concluído (`1cd5971`: TLS, HSTS e certificados fora do repo); A2 parcial (API no loopback); A3/A7 parcialmente atendidos; A5/A6/A8/A9 pendentes de formalização e teste. A4 depende da decisão da DPO; a escolha/contratação de IA licenciada é conduzida por ela e não é item técnico deste plano.
 
 ---
 
@@ -126,13 +123,13 @@ Cada passo abaixo tem **critério de aceite** que pode ser verificado por teste,
 
 ## 3. Sequência recomendada de execução (checklist)
 
-1. **A1–A11:** fechar isolamento e egress; obter decisão formal sobre IA externa/licenciada, consentimento por documento e substituição do adaptador sem mudar contrato.
+1. **A1–A9:** fechar isolamento e egress; registrar a decisão da DPO sobre IA externa e o consentimento por documento.
 2. **B1–B6:** autenticação/autorização + auditoria/retensão/apagamento (mesmo que implementados no edge no início).
 3. **C1–C12, com C9/C10 primeiro:** homologar sanitização real e validação pós-redação; depois pipeline “somente escaneado”, OCR fixo e regras de ambiguidade.
 4. **D1–D7:** medir recall/FP por classe e por layout; registrar evidências, fuzzing/segurança e baseline obrigatório.
 5. **E1–E6:** escalar e operar com filas, limites, observabilidade e camadas separadas.
 
-**Marco mínimo para piloto controlado:** A1–A9 + C1–C12 + B3/B4 com aprovação do DPO. Para piloto com IA licenciada, incluir A10/A11.
+**Marco mínimo para piloto controlado:** A1–A9 + C1–C12 + B3/B4 com aprovação do DPO.
 **Marco para uso empresarial irrestrito:** Fases A–E completas e evidências aprovadas. **C9/C10 são bloqueantes mesmo para piloto se o arquivo for chamado de “censurado”.**
 
 ### Checklist de prontidão de release
@@ -140,14 +137,13 @@ Cada passo abaixo tem **critério de aceite** que pode ser verificado por teste,
 | Gate | Critério |
 | --- | --- |
 | Funcional | Suíte da API verde, gate determinístico verde, corpus representativo avaliado |
-| Segurança | A1–A11 e B1–B6 fechados; fuzzing/DoS aprovados |
+| Segurança | A1–A9 e B1–B6 fechados; fuzzing/DoS aprovados |
 | Sanitização | C9/C10 aprovados com PDFs complexos escaneados |
-| IA licenciada | Adaptador trocado, contrato inalterado, licença/DPA aprovados |
 | Operação | E1–E6 implementados ou exceções aceitas pelo DPO |
 | Artefatos | Imagens assinadas com versão nova, SBOM/atestado, release notes, runbook, changelog e instruções de rollback |
 | Versionamento | Não mover `v1.0.0`; criar tag nova somente após os gates acima |
 
-**Hoje:** há automação de release com imagens assinadas, SBOM e `docker-compose.release.yml` por digest; o que falta é fechar os gates de segurança, sanitização, IA licenciada e evidências antes de criar a próxima tag.
+**Hoje:** há automação de release com imagens assinadas, SBOM e `docker-compose.release.yml` por digest; o que falta é fechar os gates de segurança, sanitização e evidências antes de criar a próxima tag.
 
 ---
 
@@ -170,8 +166,8 @@ Cada passo abaixo tem **critério de aceite** que pode ser verificado por teste,
 | Risco | Impacto | Mitigação / fase |
 | --- | --- | --- |
 | Exposição de documento por API sem auth | Alto | B1/B2 + A1/A2 |
-| Envio de texto a provedor externo | Alto | A3/A4/A9/A11 + mascaramento existente |
-| IA licenciada trocada sem homologação contratual | Alto | A10/A11 + teste de contrato |
+| Envio de texto a provedor externo | Alto | A3/A4/A9 + mascaramento existente |
+| Decisão de IA externa sem registro da DPO | Alto | A4/A9 + registro fora do repositório |
 | PII em cache/log/temporário | Alto | A5/A6 + B3 |
 | Falso negativo em PDF escaneado de baixa qualidade | Alto | C1–C5 + D1/D2 |
 | Redação incompleta em PDF complexo | Alto | C7/C9/C10 + teste pós-censura |
@@ -190,5 +186,6 @@ Cada passo abaixo tem **critério de aceite** que pode ser verificado por teste,
 | 2026-11-30 | 1.0 | Primeira entrega ao DPO: plano em fases A–E, escopo de PDF escaneado, isolamento e marcos de aprovação. |
 | 2026-11-30 | 1.1 | Consolidação da auditoria do Copilot: sanitização real e validação pós-redação como bloqueantes, hardening PDF/OCR, consentimento por documento, testes de segurança/fuzzing/performance, camadas e config fail-fast; correção de achados desatualizados. |
 | 2026-11-30 | 1.2 | Premissa da IA futura licenciada: substituição do adaptador sem alterar contrato, mascaramento/timeout/`origem` preservados, licença/DPA como gate e checklist de prontidão de release sem mover `v1.0.0`. |
+| 2026-11-30 | 1.3 | IA licenciada retirada do escopo técnico: escolha e contratação ficam com a DPO; o time mantém só o adaptador isolado, o padrão sem egress e o contrato estável. A1 marcado como concluído. |
 
 > Este documento é um **plano**, não um relatório de conformidade. A aprovação final depende de evidências das fases acima e da avaliação do DPO.
