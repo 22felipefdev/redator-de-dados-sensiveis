@@ -4,10 +4,12 @@ import io
 import json
 import os
 import re
+import stat
 import tempfile
 import time
 import unittest
 import zlib
+from contextlib import contextmanager
 from pathlib import Path
 from unittest.mock import patch
 
@@ -1289,6 +1291,66 @@ class TesteSaude(unittest.TestCase):
         resposta = cliente.get("/api/saude")
         self.assertEqual(resposta.status_code, 200)
         self.assertEqual(resposta.json(), {"status": "ok"})
+
+
+class TesteTemporariosIsolados(unittest.TestCase):
+    def _analisar_capturando(self):
+        caminhos = []
+        original = api._temporario_da_requisicao
+
+        @contextmanager
+        def espiar():
+            with original() as caminho:
+                caminhos.append(caminho)
+                yield caminho
+
+        with patch.object(api, "_temporario_da_requisicao", side_effect=espiar):
+            resposta = cliente.post(
+                "/api/analisar",
+                files={"arquivo": ("temporario.png", imagem_com_cpf(), "image/png")},
+            )
+        return resposta, caminhos[0]
+
+    def test_diretorio_da_requisicao_e_isolado_e_apagado(self):
+        resposta, caminho = self._analisar_capturando()
+        self.assertEqual(resposta.status_code, 200)
+        self.assertEqual(caminho.parent, api.BASE_TEMPORARIA)
+        self.assertTrue(caminho.name.startswith("req-"))
+        if os.name != "nt":
+            self.assertEqual(stat.S_IMODE(caminho.stat().st_mode), 0o700)
+        self.assertFalse(caminho.exists())
+
+    def test_diretorio_e_apagado_quando_o_ocr_falha(self):
+        caminhos = []
+        original = api._temporario_da_requisicao
+
+        @contextmanager
+        def espiar():
+            with original() as caminho:
+                caminhos.append(caminho)
+                yield caminho
+
+        with (
+            patch.object(api, "_temporario_da_requisicao", side_effect=espiar),
+            patch.object(api, "analisar_imagem", side_effect=RuntimeError("falha")),
+        ):
+            resposta = cliente.post(
+                "/api/analisar",
+                files={"arquivo": ("falha.png", imagem_com_cpf(), "image/png")},
+            )
+        self.assertEqual(resposta.status_code, 500)
+        self.assertFalse(caminhos[0].exists())
+
+    def test_limpeza_remove_diretorios_orfos_antigos(self):
+        with (
+            tempfile.TemporaryDirectory(dir=api.BASE_TEMPORARIA) as antigo,
+            tempfile.TemporaryDirectory(dir=api.BASE_TEMPORARIA) as recente,
+        ):
+            passado = time.time() - api.TEMP_TTL_SEGUNDOS - 10
+            os.utime(antigo, (passado, passado))
+            api._limpar_temporarios_antigos()
+            self.assertFalse(Path(antigo).exists())
+            self.assertTrue(Path(recente).exists())
 
 
 class TesteAnalise(unittest.TestCase):

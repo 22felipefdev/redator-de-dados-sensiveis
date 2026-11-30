@@ -218,7 +218,7 @@ O OCR do Tesseract é protegido contra documentos grandes ou travados:
 - `.github/workflows/gitleaks.yml`: Gitleaks no histórico inteiro (push, PR e agenda semanal). O resultado sai no log e no resumo da execução; comentários de PR e artefatos ficam desligados porque o job só tem `contents:read`.
 - `.github/workflows/codeql.yml`: CodeQL em Python e JavaScript/TypeScript com `build-mode: none` (linguagens interpretadas) e envio dos resultados ao Code Scanning (`security-events: write`).
 - `.github/workflows/release.yml`: publica `ghcr.io/<owner>/<repo>/api:*` e `/web:*`, gera SBOM SPDX com Syft, assina e atesta com cosign keyless, verifica por digest e publica os digests como artefatos.
-- Nenhuma PII é gravada em disco nem mantida em cache entre requisições: OCR e sugestões contextuais são recalculados a cada upload, e respostas tardias da IA são descartadas.
+- A única PII em disco é o arquivo da própria requisição, em diretório `0700` com namespace por upload, apagado em sucesso/falha e limpo se o processo reiniciar. Não há cache entre requisições: OCR e sugestões contextuais são recalculados a cada upload, e respostas tardias da IA são descartadas.
 - `.env` e `.idea/` estão no `.gitignore` da raiz: o segundo evita que configurações locais da IDE entrem no repositório (antes só o `workspace.xml` era ignorado, dentro da própria pasta).
 - `.gitattributes` marca `.env*`, `.idea/` e `eval/` com `export-ignore`: mesmo que algum desses arquivos entre no índice, `git archive --format=zip` não os inclui no pacote compartilhado.
 - O `Content-Disposition` das respostas não usa o nome cru do cliente: caminhos, caracteres de controle, aspas e `;` são removidos, o nome é limitado e enviado como `filename=` ASCII mais `filename*=UTF-8''...` (RFC 5987).

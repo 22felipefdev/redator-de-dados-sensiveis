@@ -1,12 +1,15 @@
 """API HTTP do scanner. O OCR/Presidio continuam exatamente os mesmos."""
+import atexit
 import functools
 import json
 import logging
 import os
 import re
+import shutil
 import tempfile
 import threading
 import time
+from contextlib import contextmanager
 from pathlib import Path
 from urllib.parse import quote, unquote
 
@@ -144,6 +147,40 @@ EXTENSOES_ACEITAS = EXTENSOES_TEXTO | EXTENSOES_IMAGEM | {".pdf"}
 TAMANHO_MAXIMO = 20 * 1024 * 1024  # 20 MiB
 MAX_ITENS_CENSURA = max(1, int(os.getenv("MAX_ITENS_CENSURA", "500")))
 MAX_TAMANHO_DADO = max(1, int(os.getenv("MAX_TAMANHO_DADO", "200")))
+TEMP_TTL_SEGUNDOS = max(3600, int(os.getenv("TEMP_TTL_SEGUNDOS", "86400")))
+BASE_TEMPORARIA = Path(os.getenv("DIRETORIO_TEMPORARIO", tempfile.gettempdir())) / "privacydocs"
+
+
+def _limpar_temporarios_antigos() -> None:
+    """Remove resíduos de execuções anteriores; nunca toca em diretórios recentes."""
+    try:
+        BASE_TEMPORARIA.mkdir(mode=0o700, parents=True, exist_ok=True)
+        os.chmod(BASE_TEMPORARIA, 0o700)
+    except OSError:
+        return
+    agora = time.time()
+    for filho in BASE_TEMPORARIA.iterdir():
+        try:
+            if agora - filho.stat().st_mtime <= TEMP_TTL_SEGUNDOS:
+                continue
+            if filho.is_dir():
+                shutil.rmtree(filho)
+            else:
+                filho.unlink()
+        except OSError:
+            # Outra requisição pode estar usando o diretório; tentar na próxima.
+            continue
+
+
+@contextmanager
+def _temporario_da_requisicao():
+    """Namespace por requisição, criado com 0700 e removido em qualquer saída."""
+    with tempfile.TemporaryDirectory(prefix="req-", dir=BASE_TEMPORARIA) as caminho:
+        yield Path(caminho)
+
+
+_limpar_temporarios_antigos()
+atexit.register(_limpar_temporarios_antigos)
 
 # O tipo da resposta nunca vem do cabeçalho enviado pelo cliente.
 TIPOS_MIME = {
@@ -443,7 +480,7 @@ def analisar(arquivo: UploadFile = File(...)):
             headers={"Retry-After": str(max(1, int(FILA_ESPERA)))},
         )
     try:
-        with tempfile.TemporaryDirectory() as temporario:
+        with _temporario_da_requisicao() as temporario:
             caminho = Path(temporario) / f"entrada{extensao}"
             caminho.write_bytes(conteudo)
             if extensao in EXTENSOES_IMAGEM:
@@ -680,7 +717,7 @@ def censurar(
             headers={"Retry-After": str(max(1, int(FILA_ESPERA)))},
         )
     try:
-        with tempfile.TemporaryDirectory() as temporario:
+        with _temporario_da_requisicao() as temporario:
             caminho = Path(temporario) / f"entrada{extensao}"
             caminho.write_bytes(conteudo)
             if extensao in EXTENSOES_IMAGEM:
