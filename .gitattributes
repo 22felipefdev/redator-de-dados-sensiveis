@@ -1,0 +1,4 @@
+# Nada disso pode sair em um pacote git archive (zip compartilhado).
+.env* export-ignore
+.idea/ export-ignore
+eval/ export-ignore

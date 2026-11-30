@@ -1,6 +1,10 @@
 r"""Guarda: todo import local de api.py precisa entrar na imagem e no volume de dev."""
 import ast
+import io
+import subprocess
+import tempfile
 import unittest
+import zipfile
 from pathlib import Path
 
 import yaml
@@ -109,6 +113,55 @@ class TesteGitignore(unittest.TestCase):
         for entrada in (".idea/", ".env"):
             with self.subTest(entrada=entrada):
                 self.assertIn(entrada, entradas)
+
+
+class TesteAtributosDeExportacao(unittest.TestCase):
+    def test_git_archive_exclui_segredos_e_rascunhos(self):
+        """Reproduz um commit com .env/eval/.idea e confere o zip gerado."""
+        atributos = (RAIZ / ".gitattributes").read_text(encoding="utf-8")
+        with tempfile.TemporaryDirectory() as temporario:
+            raiz = Path(temporario)
+            subprocess.run(["git", "init", "-q"], cwd=raiz, check=True)
+            (raiz / ".gitattributes").write_text(atributos, encoding="utf-8")
+            dados = {
+                ".gitattributes": atributos,
+                "api.py": "VALOR_FICTICIO\n",
+                ".env": "VALOR_FICTICIO\n",
+                ".idea/workspace.xml": "VALOR_FICTICIO\n",
+                "eval/notas.txt": "VALOR_FICTICIO\n",
+            }
+            for caminho, conteudo in dados.items():
+                destino = raiz / caminho
+                destino.parent.mkdir(parents=True, exist_ok=True)
+                destino.write_text(conteudo, encoding="utf-8")
+            subprocess.run(["git", "add", "."], cwd=raiz, check=True)
+            subprocess.run(
+                [
+                    "git",
+                    "-c",
+                    "user.email=teste@example.com",
+                    "-c",
+                    "user.name=Teste",
+                    "commit",
+                    "-qm",
+                    "preparacao",
+                ],
+                cwd=raiz,
+                check=True,
+            )
+            arquivado = subprocess.run(
+                ["git", "archive", "--format=zip", "HEAD"],
+                cwd=raiz,
+                capture_output=True,
+                check=True,
+            ).stdout
+        with zipfile.ZipFile(io.BytesIO(arquivado)) as pacote:
+            nomes = set(pacote.namelist())
+        self.assertEqual(
+            nomes,
+            {".gitattributes", "api.py"},
+            "git archive nao pode conter .env, .idea/ nem eval/",
+        )
 
 
 if __name__ == "__main__":
