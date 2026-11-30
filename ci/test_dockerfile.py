@@ -78,20 +78,25 @@ class TesteImagemDaApi(unittest.TestCase):
 
 
 class TesteComposeDeProducao(unittest.TestCase):
-    def test_api_e_publicada_apenas_no_loopback(self):
+    def test_api_nao_e_publicada_no_host(self):
         compose = yaml.safe_load(
             (RAIZ / "docker-compose.prod.yml").read_text(encoding="utf-8")
         )
         api = compose["services"]["api"]
         self.assertNotIn("network_mode", api)
-        portas = api.get("ports", [])
-        self.assertEqual(len(portas), 1, "API deve ter uma única publicação")
-        porta = portas[0]
-        self.assertTrue(
-            porta.startswith("127.0.0.1:"),
-            f"API nao pode escutar em todas as interfaces: {porta}",
+        self.assertEqual(
+            api.get("ports", []),
+            [],
+            "API nao pode ser publicada no host; so o proxy deve alcança-la",
         )
-        self.assertTrue(porta.endswith(":8000"))
+
+    def test_release_nao_publica_a_api_no_host(self):
+        conteudo = (RAIZ / "docker-compose.release.yml").read_text(encoding="utf-8")
+        inicio = conteudo.index("  api:")
+        fim = conteudo.index("  web:", inicio)
+        bloco = conteudo[inicio:fim]
+        self.assertNotIn("ports:", bloco, "release nao pode reintroduzir porta da API")
+        self.assertIn("build: !reset null", bloco)
 
     def test_web_continua_publica_para_o_navegador(self):
         compose = yaml.safe_load(

@@ -46,7 +46,7 @@ Cada passo abaixo tem **critério de aceite** que pode ser verificado por teste,
 | A8 | Proteger temporários por requisição com permissões restritas | Diretório `0700`, namespace por requisição, limpeza em sucesso/falha/crash, sem exposição entre tenants | Teste de permissões + revisão de código |
 | A9 | Exigir **consentimento/autorização por documento** se IA externa for usada | Sem aprovação explícita, a requisição com `IA_CONTEXTO=1` é rejeitada; política registra finalidade e categoria permitida | Teste de rota + registro de aprovação |
 
-**Status atual:** A1 concluído (`1cd5971`: TLS, HSTS e certificados fora do repo); A2 parcial (API no loopback); A3/A7 parcialmente atendidos; A5/A6/A8/A9 pendentes de formalização e teste. A4 depende da decisão da DPO; a escolha/contratação de IA licenciada é conduzida por ela e não é item técnico deste plano.
+**Status atual:** A1 concluído (`1cd5971`: TLS, HSTS e certificados fora do repo); A2 concluído (API sem publicação no host, somente rede interna do Compose); A3/A7 parcialmente atendidos; A5/A6/A8/A9 pendentes de formalização e teste. A4 depende da decisão da DPO; a escolha/contratação de IA licenciada é conduzida por ela e não é item técnico deste plano.
 
 ---
 

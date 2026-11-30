@@ -58,11 +58,11 @@ docker compose up -d --build
 Produção, sem recarga de código e com rootfs somente leitura:
 
 ```bash
-API_PORT=8001 HTTP_PORT=8081 WEB_PORT=5174 \
+HTTP_PORT=8081 WEB_PORT=5174 \
 TLS_CERT_DIR=/caminho/para/certificados docker compose -f docker-compose.prod.yml up -d --build
 ```
 
-O diretório informado em `TLS_CERT_DIR` precisa conter `fullchain.pem` e `privkey.pem` legíveis pelo usuário `101` do container; nenhum certificado entra no repositório. O Nginx redireciona `HTTP_PORT` para HTTPS em `WEB_PORT`, aplica TLS 1.2/1.3, HSTS, limite de corpo, rate limit e headers de segurança. A API continua publicada apenas em `127.0.0.1:${API_PORT}` (diagnóstico local), e o compose de release não sobrescreve essa porta.
+O diretório informado em `TLS_CERT_DIR` precisa conter `fullchain.pem` e `privkey.pem` legíveis pelo usuário `101` do container; nenhum certificado entra no repositório. O Nginx redireciona `HTTP_PORT` para HTTPS em `WEB_PORT`, aplica TLS 1.2/1.3, HSTS, limite de corpo, rate limit e headers de segurança. A API **não publica porta no host**: só o Nginx a alcança na rede interna do Compose, e o compose de release não reintroduz essa publicação.
 
 Deploy por digest (os valores vêm dos artefatos `evidencias-api` e `evidencias-web` do Release):
 

@@ -1,10 +1,10 @@
 # Produção: sem hot reload, sem volumes de código e rootfs somente leitura.
-# Uso: API_PORT=8001 HTTP_PORT=8081 WEB_PORT=5174 TLS_CERT_DIR=/caminho/certs \
+# Uso: HTTP_PORT=8081 WEB_PORT=5174 TLS_CERT_DIR=/caminho/certs \
 #   docker compose -f docker-compose.prod.yml up -d --build
-# A API escuta só no loopback: o acesso externo passa pelo Nginx do web, que
-# redireciona HTTP para HTTPS e aplica limite de corpo, rate limit e headers de
-# segurança. Defina TLS_CERT_DIR com fullchain.pem e privkey.pem legíveis pelo
-# usuário 101; nenhum certificado entra no repositório.
+# A API não publica porta no host: só o Nginx do web a alcança na rede interna.
+# O proxy redireciona HTTP para HTTPS e aplica limite de corpo, rate limit e
+# headers de segurança. Defina TLS_CERT_DIR com fullchain.pem e privkey.pem
+# legíveis pelo usuário 101; nenhum certificado entra no repositório.
 
 services:
   api:
@@ -29,8 +29,7 @@ services:
       CORS_ORIGINS: "https://localhost:${WEB_PORT:-5173}"
       # Em produção real, substitua pelo domínio do front:
       # CORS_ORIGINS: "https://privacydocs.example.com"
-    ports:
-      - "127.0.0.1:${API_PORT:-8000}:8000"
+    # Sem `ports`: apenas a rede interna do Compose alcança a API na porta 8000.
     deploy:
       resources:
         limits:
