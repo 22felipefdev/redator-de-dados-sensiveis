@@ -33,7 +33,12 @@ from ocr import (
 from perfis import PERFIS, publicos, validar_niveis
 from ocr_posicoes import analisar_imagem
 from presidio_detector import analisar_texto
-from regex_parser import extrair_evidencias
+from regex_parser import (
+    PADRAO_CNPJ,
+    PADRAO_CNPJ_RUIDOSO,
+    extrair_evidencias,
+    normalizar_cnpj,
+)
 
 logger = logging.getLogger("privacydocs")
 logger.setLevel(os.getenv("LOG_LEVEL", "INFO").upper())
@@ -223,6 +228,29 @@ def _compara_trecho(valor: str) -> str:
     return re.sub(r"\W+", "", valor, flags=re.UNICODE).casefold()
 
 
+def spans_confirmados(texto: str, itens: list) -> list[tuple[int, int]]:
+    """Todas as posições dos dados confirmados, incluindo repetidos e CNPJs.
+
+    `re.finditer` cobre dados repetidos; para CNPJ normalizado, varre os
+    padrões escritos e compara a normalizacao com o dado confirmado.
+    """
+    spans: list[tuple[int, int]] = []
+    for item in itens:
+        for valor in {item.dado, item.original or ""} - {""}:
+            spans += [
+                (m.start(), m.end())
+                for m in re.finditer(re.escape(valor), texto)
+            ]
+        if item.tipo == "CNPJ":
+            for padrao in (PADRAO_CNPJ, PADRAO_CNPJ_RUIDOSO):
+                spans += [
+                    (m.start(), m.end())
+                    for m in padrao.finditer(texto)
+                    if normalizar_cnpj(m.group(0)) == item.dado
+                ]
+    return spans
+
+
 def _itens_contexto(texto: str, confirmados: list) -> list[dict]:
     """Sugestões da IA: apenas pistas, nunca marcadas por padrão.
 
@@ -230,19 +258,12 @@ def _itens_contexto(texto: str, confirmados: list) -> list[dict]:
     evitar duplicata também evite que o cliente marque duas vezes o mesmo dado.
     """
     # Importe tardio: com a flag desligada, a API não carrega a biblioteca da IA.
-    from ia_contexto import _localizar, sugerir_dados_sensiveis
+    from ia_contexto import sugerir_dados_sensiveis
 
-    # Só o que aparece literalmente no texto é coberto no payload: o dado
-    # reparado pelo OCR não pode ser mascarado por índice e segue protegido
-    # pela comparação de valores já existente abaixo.
-    spans_confirmados = []
-    for item in confirmados:
-        for valor in (item.dado, item.original or ""):
-            if not valor:
-                continue
-            inicio = _localizar(valor, texto, 0)
-            if inicio is not None:
-                spans_confirmados.append((inicio, inicio + len(valor)))
+    # Todos os spans dos dados confirmados: repeticoes e formas escritas
+    # (CNPJ normalizado). O _localizar so achava a primeira ocorrencia e
+    # deixava repeticoes vazando para o provedor de IA.
+    spans = spans_confirmados(texto, confirmados)
 
     ja_confirmados = [
         comparavel
@@ -253,7 +274,7 @@ def _itens_contexto(texto: str, confirmados: list) -> list[dict]:
 
     itens = []
     for sugestao in sugerir_dados_sensiveis(
-        texto, spans_confirmados=spans_confirmados
+        texto, spans_confirmados=spans
     ):
         trecho = _compara_trecho(sugestao["trecho"])
         # Só o mesmo valor (ou o valor com rótulo, ex.: "Telefone (11) ...").

@@ -3,7 +3,7 @@ import re
 from datetime import date
 
 PADRAO_EMAIL = re.compile(
-    r"(?<![\w.+-])[A-Z0-9._%+-]+@[A-Z0-9.-]+\.[A-Z]{2,}(?![\w.-])",
+    r"(?<![\w.+-])[A-Z0-9._%+-]+@[A-Z0-9.-]+\.[A-Z]{2,}(?![\w-]|\.[\w-])",
     re.IGNORECASE,
 )
 PADRAO_EMAIL_ROTULADO = re.compile(

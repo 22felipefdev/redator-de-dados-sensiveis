@@ -393,6 +393,62 @@ class TesteMascaramentoParaIa(unittest.TestCase):
         self.assertEqual(resultado, [])
 
 
+class TesteSpansConfirmadosNaApi(unittest.TestCase):
+    """O paiol de spans deve cobrir repeticoes e formas escritas do CNPJ."""
+
+    TEXTO_CPF_REPETIDO = (
+        "Paciente Joao Silva, CPF: 123.456.789-09. Outro CPF: 123.456.789-09."
+    )
+    TEXTO_CNPJ_ESCRITO = "CNPJ: 11.222.333/0001-81 e CNPJ 11.QQQ.333/0001-81"
+
+    def _captura_spans_enviados(self, texto: str) -> list:
+        spans_recebidos = []
+
+        def sugerir(texto_recebido, spans_confirmados=(), **_opcoes):
+            spans_recebidos.append(list(spans_confirmados))
+            return []
+
+        with (
+            patch.object(api, "IA_CONTEXTO", True),
+            patch("ia_contexto.sugerir_dados_sensiveis", side_effect=sugerir),
+        ):
+            resposta = cliente.post(
+                "/api/analisar",
+                files={
+                    "arquivo": ("teste.txt", texto.encode("utf-8"), "text/plain")
+                },
+            )
+        self.assertEqual(resposta.status_code, 200)
+        self.assertEqual(len(spans_recebidos), 1)
+        return spans_recebidos[0]
+
+    def test_cpf_repetido_eh_mascarado_em_todas_as_ocorrencias(self):
+        spans = self._captura_spans_enviados(self.TEXTO_CPF_REPETIDO)
+        cpf_tamanho = len("123.456.789-09")
+        ocorrencias = [s for s in spans if s[1] - s[0] == cpf_tamanho]
+        self.assertEqual(len(ocorrencias), 2)
+
+    def test_cnpj_normalizado_cobre_formas_escritas(self):
+        spans = self._captura_spans_enviados(self.TEXTO_CNPJ_ESCRITO)
+        cnpj_tamanho = len("11.222.333/0001-81")
+        ocorrencias = [s for s in spans if s[1] - s[0] == cnpj_tamanho]
+        self.assertEqual(len(ocorrencias), 2)
+
+
+class TesteEmailPontoFinal(unittest.TestCase):
+    def test_email_seguido_de_ponto_final_eh_detectado(self):
+        # O ponto final da frase nao deve impedir a deteccao do email.
+        texto = "Contato: joao@exemplo.com. Mais texto."
+        evidencias = extrair_evidencias(texto)
+        self.assertIn("joao@exemplo.com", evidencias.get("emails", []))
+
+    def test_email_com_dominio_composto_continua_detectado(self):
+        # O ponto do dominio composto (.com.br) deve ser preservado.
+        texto = "Contato: joao@exemplo.com.br."
+        evidencias = extrair_evidencias(texto)
+        self.assertIn("joao@exemplo.com.br", evidencias.get("emails", []))
+
+
 class TesteLimitesDeCensura(unittest.TestCase):
     def _itens_manter(self, quantidade: int) -> str:
         # Perfil interno com todos os níveis em "manter": chega ao caminho
