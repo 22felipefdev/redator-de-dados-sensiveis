@@ -89,6 +89,13 @@ def imagem_com_email_quebrado() -> bytes:
     return buffer.getvalue()
 
 
+def imagem_jpeg() -> bytes:
+    """Arquivo JPEG válido para exercitar outra extensão de imagem."""
+    buffer = io.BytesIO()
+    Image.new("RGB", (32, 32), "white").save(buffer, format="JPEG")
+    return buffer.getvalue()
+
+
 def pdf_texto(*paginas: str) -> bytes:
     """Monta um PDF mínimo com uma página de texto por valor, sem dependência."""
     objetos = {
@@ -2377,12 +2384,23 @@ class TestePerfis(unittest.TestCase):
 class TesteContentDispositionSeguro(unittest.TestCase):
     """O nome sugerido no download não pode controlar o cabeçalho."""
 
-    def _disposicao(self, nome: str) -> str:
+    def _disposicao(
+        self,
+        nome: str,
+        conteudo: bytes | None = None,
+        tipo_mime: str = "image/png",
+    ) -> str:
         # Perfil 'interno' mantém o domínio pessoal: a API devolve o arquivo
         # original sem rodar OCR, mas ainda monta o Content-Disposition.
         resposta = cliente.post(
             "/api/censurar",
-            files={"arquivo": (nome, imagem_com_cpf(), "image/png")},
+            files={
+                "arquivo": (
+                    nome,
+                    imagem_com_cpf() if conteudo is None else conteudo,
+                    tipo_mime,
+                )
+            },
             data={
                 "itens": selecao_json(("123.456.789-09", "CPF", "pessoal")),
                 "perfil": "interno",
@@ -2392,12 +2410,24 @@ class TesteContentDispositionSeguro(unittest.TestCase):
         return resposta.headers["content-disposition"]
 
     def test_delimitadores_e_controle_nao_entram_no_cabecalho(self):
-        cabecalho = self._disposicao('arquivo\r\nX-Injetado: 1";.png')
-        citado = cabecalho.split('filename="', 1)[1].split('"', 1)[0]
-        self.assertNotIn(";", citado)
-        self.assertNotIn("%0D%0A", cabecalho)
-        self.assertNotIn("\\", cabecalho)
-        self.assertIn(".png", citado)
+        # A higienização vale para qualquer extensão aceita no download.
+        formatos = (
+            ("png", imagem_com_cpf(), "image/png"),
+            ("jpg", imagem_jpeg(), "image/jpeg"),
+            ("pdf", pdf_texto("documento sem dados"), "application/pdf"),
+        )
+        for extensao, conteudo, tipo_mime in formatos:
+            with self.subTest(extensao=extensao):
+                cabecalho = self._disposicao(
+                    f'arquivo\r\nX-Injetado: 1";.{extensao}',
+                    conteudo,
+                    tipo_mime,
+                )
+                citado = cabecalho.split('filename="', 1)[1].split('"', 1)[0]
+                self.assertNotIn(";", citado)
+                self.assertNotIn("%0D%0A", cabecalho)
+                self.assertNotIn("\\", cabecalho)
+                self.assertIn(f".{extensao}", citado)
 
     def test_caminho_do_cliente_e_descartado(self):
         cabecalho = self._disposicao("..\\..\\segredo.png")
