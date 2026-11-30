@@ -30,6 +30,10 @@ services:
       OCR_TIMEOUT: "60"
       TEMPO_TOTAL_OCR: "60"
       LOG_LEVEL: INFO
+      # B4: unidade da trilha e prazos de apagamento dos temporários.
+      AUDIT_TENANT: "${AUDIT_TENANT:-padrao}"
+      TEMP_TTL_SEGUNDOS: "86400"
+      LIMPEZA_INTERVALO_SEGUNDOS: "3600"
       CORS_ORIGINS: "https://localhost:${WEB_PORT:-5173}"
       # Em produção real, substitua pelo domínio do front:
       # CORS_ORIGINS: "https://privacydocs.example.com"
@@ -40,6 +44,12 @@ services:
           cpus: "2.0"
           memory: 2g
           pids: 256
+    # B4: rotação limita o volume de logs; a retenção final é do coletor externo.
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"
 
   web:
     build:
@@ -71,3 +81,8 @@ services:
           cpus: "0.5"
           memory: 256m
           pids: 128
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"

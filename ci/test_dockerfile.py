@@ -122,6 +122,31 @@ class TesteComposeDeProducao(unittest.TestCase):
             api.get("environment", {}).get("CORS_ORIGINS", ""),
         )
 
+    def test_producao_configura_rotacao_dos_logs(self):
+        compose = yaml.safe_load(
+            (RAIZ / "docker-compose.prod.yml").read_text(encoding="utf-8")
+        )
+        for servico in ("api", "web"):
+            with self.subTest(servico=servico):
+                registro = compose["services"][servico]["logging"]
+                self.assertEqual(registro["driver"], "json-file")
+                opcoes = registro["options"]
+                self.assertEqual(opcoes["max-size"], "10m")
+                self.assertEqual(opcoes["max-file"], "3")
+
+    def test_producao_configura_ttl_e_unidade_da_trilha(self):
+        compose = yaml.safe_load(
+            (RAIZ / "docker-compose.prod.yml").read_text(encoding="utf-8")
+        )
+        ambiente = compose["services"]["api"]["environment"]
+        self.assertEqual(ambiente["TEMP_TTL_SEGUNDOS"], "86400")
+        self.assertEqual(ambiente["LIMPEZA_INTERVALO_SEGUNDOS"], "3600")
+        self.assertEqual(ambiente["AUDIT_TENANT"], "${AUDIT_TENANT:-padrao}")
+
+    def test_release_nao_sobrescreve_a_retencao(self):
+        conteudo = (RAIZ / "docker-compose.release.yml").read_text(encoding="utf-8")
+        self.assertNotIn("logging:", conteudo)
+
 
     def test_proxies_injetam_a_mesma_credencial_da_api(self):
         arquivos = ("docker-compose.yml", "docker-compose.prod.yml")

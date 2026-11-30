@@ -214,6 +214,9 @@ TAMANHO_MAXIMO = 20 * 1024 * 1024  # 20 MiB
 MAX_ITENS_CENSURA = max(1, int(os.getenv("MAX_ITENS_CENSURA", "500")))
 MAX_TAMANHO_DADO = max(1, int(os.getenv("MAX_TAMANHO_DADO", "200")))
 TEMP_TTL_SEGUNDOS = max(3600, int(os.getenv("TEMP_TTL_SEGUNDOS", "86400")))
+LIMPEZA_INTERVALO_SEGUNDOS = max(
+    60, int(os.getenv("LIMPEZA_INTERVALO_SEGUNDOS", "3600"))
+)
 BASE_TEMPORARIA = Path(os.getenv("DIRETORIO_TEMPORARIO", tempfile.gettempdir())) / "privacydocs"
 
 
@@ -247,6 +250,24 @@ def _temporario_da_requisicao():
 
 _limpar_temporarios_antigos()
 atexit.register(_limpar_temporarios_antigos)
+
+_parar_limpeza = threading.Event()
+
+
+def _limpeza_periodica(parar: threading.Event, intervalo: float) -> None:
+    """B4: reaplica o TTL em background, sem reinício nem novo upload."""
+    while not parar.wait(intervalo):
+        _limpar_temporarios_antigos()
+
+
+threading.Thread(
+    target=_limpeza_periodica,
+    args=(_parar_limpeza, LIMPEZA_INTERVALO_SEGUNDOS),
+    name="limpeza-temporarios",
+    daemon=True,
+).start()
+# LIFO: o evento é sinalizado antes da limpeza final registrada acima.
+atexit.register(_parar_limpeza.set)
 
 # O tipo da resposta nunca vem do cabeçalho enviado pelo cliente.
 TIPOS_MIME = {

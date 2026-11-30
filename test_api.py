@@ -6,6 +6,7 @@ import os
 import re
 import stat
 import tempfile
+import threading
 import time
 import unittest
 import zlib
@@ -1590,6 +1591,26 @@ class TesteTemporariosIsolados(unittest.TestCase):
             api._limpar_temporarios_antigos()
             self.assertFalse(Path(antigo).exists())
             self.assertTrue(Path(recente).exists())
+
+    def test_rotina_periodica_apaga_orfo_sem_nova_requisicao(self):
+        with tempfile.TemporaryDirectory(dir=api.BASE_TEMPORARIA) as antigo:
+            passado = time.time() - api.TEMP_TTL_SEGUNDOS - 10
+            os.utime(antigo, (passado, passado))
+            parar = threading.Event()
+            rotina = threading.Thread(
+                target=api._limpeza_periodica,
+                args=(parar, 0.01),
+                daemon=True,
+            )
+            rotina.start()
+            try:
+                limite = time.time() + 2
+                while Path(antigo).exists() and time.time() < limite:
+                    time.sleep(0.02)
+                self.assertFalse(Path(antigo).exists())
+            finally:
+                parar.set()
+                rotina.join(timeout=2)
 
 
 class TesteAnalise(unittest.TestCase):

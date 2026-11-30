@@ -57,13 +57,24 @@ Cada passo abaixo tem **critério de aceite** que pode ser verificado por teste,
 | B1 | Autenticar usuários/serviços no edge ou na API | Toda chamada a `/api/analisar` e `/api/censurar` exige credencial válida | Configuração de SSO/OIDC ou token interno aprovado |
 | B2 | Autorizar por perfil (`analisar`, `censurar`, `auditar`) | Perfil sem permissão não consegue censurar nem consultar trilha | Matriz de papéis aprovada + testes de acesso |
 | B3 | Registrar evento de auditoria **sem conteúdo sensível** | Cada evento contém: timestamp, id de correlação, tenant/unidade, tipo de arquivo, tamanho, páginas, contagens por tipo, decisão e duração; nunca valores detectados nem texto | `auditoria.py` emite JSON no logger `privacydocs.auditoria`; unidade vem de `AUDIT_TENANT`, id de correlação é opaco por requisição; testes provam que dado e nome de arquivo não entram no evento |
-| B4 | Definir retenção e apagamento | TTL de arquivos temporários, TTL de logs e prazo de apagamento aprovados; rotina automática existe | Política assinada + job/teste de limpeza |
+| B4 | Definir retenção e apagamento | TTL de arquivos temporários, TTL de logs e prazo de apagamento aprovados; rotina automática existe | `api.py` limpa `req-*` a cada `LIMPEZA_INTERVALO_SEGUNDOS` e no encerramento; compose de produção rotaciona logs em 10 MiB × 3 arquivos; minuta de política abaixo, aguardando assinatura do DPO |
 | B5 | Tornar a saída rastreável | Cada resposta de censura recebe `id` de correlação; a trilha permite reconstruir a decisão sem expor o dado | Exemplo de resposta + evento de auditoria associado |
 | B6 | Proteger a trilha contra alteração | Eventos append-only, hash encadeado ou storage imutável, controle de acesso separado para `auditar` | Revisão de storage + política de retenção |
 
-**Status atual:** B1 implementado com credencial interna injetada pelos proxies e falha fechada; B2 implementado com perfis `analisar`/`censurar`/`auditar` e `403` para token sem permissão; B3 implementado com evento JSON sem PII em `/api/analisar` e `/api/censurar`, incluindo negativas de autenticação; B4/B5/B6 pendentes. A trilha ainda é somente log local: retenção, imutabilidade e consulta com perfil `auditar` dependem de B4/B6 e de decisão da infraestrutura. Esta fase é **bloqueadora** para “uso empresarial irrestrito”; para piloto controlado, pode ser substituída por controle de acesso na rede + registro manual, desde que o DPO aceite.
+**Status atual:** B1 implementado com credencial interna injetada pelos proxies e falha fechada; B2 implementado com perfis `analisar`/`censurar`/`auditar` e `403` para token sem permissão; B3 implementado com evento JSON sem PII em `/api/analisar` e `/api/censurar`, incluindo negativas de autenticação; B4 implementado na parte técnica (limpeza periódica de temporários, rotação de logs e prazos configuráveis), restando a assinatura da política; B5/B6 pendentes. A trilha ainda é somente log local: imutabilidade e consulta com perfil `auditar` dependem de B6 e de decisão da infraestrutura. Esta fase é **bloqueadora** para “uso empresarial irrestrito”; para piloto controlado, pode ser substituída por controle de acesso na rede + registro manual, desde que o DPO aceite.
 
 > Nota de privacidade: o sistema já evita devolver o texto bruto na resposta e evita expor fornecedor/modelo/chave. A auditoria proposta preserva essa propriedade.
+
+#### Minuta de retenção — B4 (aguarda aprovação do DPO)
+
+| Item | Valor proposto | Onde é aplicado |
+| --- | --- | --- |
+| Temporários por requisição | remoção imediata ao fim de sucesso ou falha | `_temporario_da_requisicao` |
+| Resíduos de execução anterior | `TEMP_TTL_SEGUNDOS`, padrão `86400` (24 h) | limpeza no startup, no encerramento e a cada `LIMPEZA_INTERVALO_SEGUNDOS` (padrão `3600`) |
+| Logs da API e do proxy | no máximo `10m` por arquivo, até `3` arquivos por serviço | `logging` do compose de produção |
+| Evento de auditoria | somente metadados sem PII; prazo final definido pelo coletor externo | `privacydocs.auditoria` |
+
+Esta tabela é proposta técnica, não política aprovada. O prazo de apagamento dos logs e a retenção da trilha precisam de decisão formal do DPO e do time de infraestrutura antes de qualquer uso empresarial.
 
 ---
 
