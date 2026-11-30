@@ -692,6 +692,156 @@ class TesteLimiteDeCorpo(unittest.TestCase):
         self.assertEqual(mensagens[0]["type"], "http.response.start")
         self.assertEqual(mensagens[0]["status"], 413)
 
+    def test_corpo_chunked_sem_content_length_acima_do_limite_e_rejeitado(self):
+        limite = api.TAMANHO_MAXIMO + 1024 * 1024
+        pedaco = b"x" * (4 * 1024 * 1024)
+        lido = 0
+
+        async def receber():
+            nonlocal lido
+            if lido >= limite + 1:
+                return {"type": "http.request", "body": b"", "more_body": False}
+            tamanho = min(len(pedaco), limite + 1 - lido)
+            lido += tamanho
+            return {
+                "type": "http.request",
+                "body": pedaco[:tamanho],
+                "more_body": True,
+            }
+
+        mensagens = []
+
+        async def enviar(mensagem):
+            mensagens.append(mensagem)
+
+        async def app_interno(scope, receber_interno, enviar_interno):
+            while True:
+                mensagem = await receber_interno()
+                if not mensagem.get("more_body"):
+                    break
+            await enviar_interno(
+                {"type": "http.response.start", "status": 200, "headers": []}
+            )
+            await enviar_interno({"type": "http.response.body", "body": b"ok"})
+
+        asyncio.run(
+            api.LimiteCorpoMiddleware(app_interno)(
+                {
+                    "type": "http",
+                    "http_version": "1.1",
+                    "method": "POST",
+                    "scheme": "http",
+                    "path": "/api/analisar",
+                    "raw_path": b"/api/analisar",
+                    "query_string": b"",
+                    "root_path": "",
+                    "headers": [
+                        (b"host", b"testserver"),
+                        (b"transfer-encoding", b"chunked"),
+                    ],
+                    "client": ("127.0.0.1", 1234),
+                    "server": ("testserver", 80),
+                },
+                receber,
+                enviar,
+            )
+        )
+        self.assertEqual(mensagens[0]["type"], "http.response.start")
+        self.assertEqual(mensagens[0]["status"], 413)
+        self.assertEqual(lido, limite + 1)
+
+    def test_corpo_chunked_dentro_do_limite_e_aceito(self):
+        lido = 0
+
+        async def receber():
+            nonlocal lido
+            if lido:
+                return {"type": "http.request", "body": b"", "more_body": False}
+            lido = 1024
+            return {"type": "http.request", "body": b"x" * 1024, "more_body": True}
+
+        mensagens = []
+
+        async def enviar(mensagem):
+            mensagens.append(mensagem)
+
+        async def app_interno(scope, receber_interno, enviar_interno):
+            await receber_interno()
+            await receber_interno()
+            await enviar_interno(
+                {"type": "http.response.start", "status": 200, "headers": []}
+            )
+            await enviar_interno({"type": "http.response.body", "body": b"ok"})
+
+        asyncio.run(
+            api.LimiteCorpoMiddleware(app_interno)(
+                {
+                    "type": "http",
+                    "http_version": "1.1",
+                    "method": "POST",
+                    "scheme": "http",
+                    "path": "/api/analisar",
+                    "raw_path": b"/api/analisar",
+                    "query_string": b"",
+                    "root_path": "",
+                    "headers": [(b"host", b"testserver")],
+                    "client": ("127.0.0.1", 1234),
+                    "server": ("testserver", 80),
+                },
+                receber,
+                enviar,
+            )
+        )
+        self.assertEqual(mensagens[0]["status"], 200)
+
+    def test_chunked_no_app_devolve_413_antes_do_endpoint(self):
+        prefixo = (
+            b"--xyz\r\n"
+            b'Content-Disposition: form-data; name="arquivo"; filename="a.txt"\r\n'
+            b"Content-Type: text/plain\r\n\r\n"
+        )
+        corpo = prefixo + b"x" * (22 * 1024 * 1024) + b"\r\n--xyz--\r\n"
+        posicao = 0
+
+        async def receber():
+            nonlocal posicao
+            if posicao >= len(corpo):
+                return {"type": "http.request", "body": b"", "more_body": False}
+            fim = min(posicao + 1024 * 1024, len(corpo))
+            pedaco = corpo[posicao:fim]
+            posicao = fim
+            return {"type": "http.request", "body": pedaco, "more_body": True}
+
+        mensagens = []
+
+        async def enviar(mensagem):
+            mensagens.append(mensagem)
+
+        asyncio.run(
+            api.app(
+                {
+                    "type": "http",
+                    "http_version": "1.1",
+                    "method": "POST",
+                    "scheme": "http",
+                    "path": "/api/analisar",
+                    "raw_path": b"/api/analisar",
+                    "query_string": b"",
+                    "root_path": "",
+                    "headers": [
+                        (b"host", b"testserver"),
+                        (b"content-type", b"multipart/form-data; boundary=xyz"),
+                        (b"transfer-encoding", b"chunked"),
+                    ],
+                    "client": ("127.0.0.1", 1234),
+                    "server": ("testserver", 80),
+                },
+                receber,
+                enviar,
+            )
+        )
+        self.assertEqual(mensagens[0]["status"], 413)
+
 
 class TesteCnpjAlfanumerico(unittest.TestCase):
     def test_validacao_e_normalizacao(self):

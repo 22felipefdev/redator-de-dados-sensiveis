@@ -60,8 +60,17 @@ app = FastAPI(
     openapi_url=None if producao else "/openapi.json",
 )
 
+class CorpoAcimaDoLimite(BaseException):
+    """Sinal usado para devolver 413 sem passar pelo handler da API."""
+
+
 class LimiteCorpoMiddleware:
-    """Rejeita uploads anunciados acima do limite antes de qualquer parsing."""
+    """Rejeita uploads acima do limite antes de qualquer parsing.
+
+    O ``content-length`` é conferido primeiro. Quando ele falta (chunked) ou
+    é inválido, o corpo é contado enquanto chega; se passar do teto, a leitura
+    é interrompida e a resposta 413 sai antes do endpoint ser chamado.
+    """
 
     def __init__(self, app):
         self.app = app
@@ -72,20 +81,42 @@ class LimiteCorpoMiddleware:
             return
         cabecalhos = dict(scope.get("headers", ()))
         anunciado = cabecalhos.get(b"content-length")
+        # Mesma margem do proxy: 20 MiB + 1 MiB de overhead do multipart.
+        limite = TAMANHO_MAXIMO + 1024 * 1024
         if anunciado:
             try:
                 tamanho = int(anunciado)
             except ValueError:
                 tamanho = 0
-            # Mesma margem do proxy: 20 MiB + 1 MiB de overhead do multipart.
-            if tamanho > TAMANHO_MAXIMO + 1024 * 1024:
+            if tamanho > limite:
                 resposta = JSONResponse(
                     status_code=413,
                     content={"detail": "Arquivo maior que o limite de 20 MB."},
                 )
                 await resposta(scope, receive, send)
                 return
-        await self.app(scope, receive, send)
+
+        total = 0
+
+        async def receber_limitado():
+            nonlocal total
+            mensagem = await receive()
+            if mensagem.get("type") == "http.request":
+                total += len(mensagem.get("body", b""))
+                if total > limite:
+                    # BaseException escapa dos handlers do FastAPI e chega até
+                    # este middleware, que responde antes de qualquer parsing.
+                    raise CorpoAcimaDoLimite
+            return mensagem
+
+        try:
+            await self.app(scope, receber_limitado, send)
+        except CorpoAcimaDoLimite:
+            resposta = JSONResponse(
+                status_code=413,
+                content={"detail": "Arquivo maior que o limite de 20 MB."},
+            )
+            await resposta(scope, receive, send)
 
 
 # O middleware de limite fica dentro do CORS: o 413 também leva os headers da web.

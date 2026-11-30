@@ -5,7 +5,7 @@ Monorepo com a API e a interface web do scanner.
 - **API (FastAPI):** recebe PDF, imagem ou texto e detecta dados sensíveis; `POST /api/censurar` aplica a redação de fato no servidor (tarja preta em imagens/PDFs, texto removido).
 - **Front (React):** mostra a prévia, separa o que regex/Presidio decidiu das sugestões da IA (sempre desmarcadas) e aplica a redação **no navegador**, com `pdf.js` e `pdf-lib`.
 - **Runtime determinístico por padrão:** regex + Presidio + Tesseract. A IA de contexto é opt-in (`IA_CONTEXTO=1`), nunca cria ou corrige dados, e as referências LGPD são anexadas pela API.
-- **Hotfixes de estabilização (branch `hotfix/scanner-estabilizacao`):** OCR em scan com texto nativo, CNPJ alfanumérico, contexto de cartão por palavra inteira, decodificador único UTF-8/cp1252, tetos de itens/dados e MIME por extensão, bloqueio 413 no proxy e na API, mascaramento de dados confirmados antes de enviar ao provedor de IA, e OCR com timeout, teto de páginas/pixels e metade das chamadas ao Tesseract.
+- **Hotfixes de estabilização (branch `hotfix/scanner-estabilizacao`):** OCR em scan com texto nativo, CNPJ alfanumérico, contexto de cartão por palavra inteira, decodificador único UTF-8/cp1252, tetos de itens/dados e MIME por extensão, bloqueio 413 no proxy e na API (inclusive corpo chunked sem `Content-Length`), mascaramento de dados confirmados antes de enviar ao provedor de IA, e OCR com timeout, teto de páginas/pixels e metade das chamadas ao Tesseract.
 
 A API não devolve o documento: responde com os trechos detectados, classificação, risco, sinalização de revisão e — para imagens/PDFs digitalizados — as posições das palavras para o navegador pintar a redação.
 
@@ -160,7 +160,7 @@ O modo `live` **não** entra no gate do CI, que precisa continuar determinístic
 Limites de `POST /api/censurar` (configuráveis por ambiente):
 - `MAX_ITENS_CENSURA` — máximo de itens por requisição (padrão: `500`).
 - `MAX_TAMANHO_DADO` — máximo de caracteres por `dado` (padrão: `200`).
-- `TAMANHO_MAXIMO` — tamanho do corpo enviado (padrão: `20 MiB`); rejeitado com `413` antes do parsing, tanto no Nginx do front quanto no middleware da API.
+- `TAMANHO_MAXIMO` — tamanho do corpo enviado (padrão: `20 MiB`); rejeitado com `413` antes do parsing, tanto no Nginx do front quanto no middleware da API. Quando não há `Content-Length` (chunked), a API conta os bytes à medida que chegam e devolve `413` assim que o teto é passado.
 
 ```json
 {
