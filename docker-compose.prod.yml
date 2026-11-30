@@ -29,6 +29,8 @@ services:
       OCR_CONCORRENCIA: "2"
       OCR_TIMEOUT: "60"
       TEMPO_TOTAL_OCR: "60"
+      # C1: PDF é lido como imagem; texto nativo exige opt-in explícito.
+      PDF_TEXTO_NATIVO: "0"
       LOG_LEVEL: INFO
       # B4: unidade da trilha e prazos de apagamento dos temporários.
       AUDIT_TENANT: "${AUDIT_TENANT:-padrao}"

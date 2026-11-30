@@ -217,6 +217,8 @@ O gate verifica: sintaxe, testes do gate/lock/workflows, testes da API, `npm run
 
 ### Limites de OCR e texto
 
+Todo PDF é tratado como imagem de página: cada página é rasterizada e lida pelo OCR, mesmo quando há texto nativo. `PDF_TEXTO_NATIVO` (padrão: `0`) é a regra explícita que permite incluir esse texto nativo como complemento na extração e como caixa/evidência na censura; com `1`, o nativo volta a ser mesclado ao OCR. Sem o opt-in, uma página que não pode ser provada pelo OCR falha fechada.
+
 O OCR do Tesseract é protegido contra documentos grandes ou travados:
 
 - `TESSERACT_TIMEOUT` (padrão: `30` s) — prazo duro para **cada** chamada ao Tesseract; vale para extração, posições e censura. `OCR_TIMEOUT` (padrão: `60` s) continua como teto por chamada no OCR de imagens, sempre limitado pelo tempo restante.
@@ -224,8 +226,8 @@ O OCR do Tesseract é protegido contra documentos grandes ou travados:
 - `MAX_PAGINAS_OCR` (padrão: `50`) — PDFs com mais páginas são rejeitados antes do OCR.
 - `MAX_PIXELS_PAGINA` (padrão: `12 000 000` pixels) — conta os **pixels rasterizados** a 300 DPI, não as dimensões em pontos. Uma página de 3464×3464 pt (12 Mpt²) vira ~208 Mpx e é rejeitada antes do raster; um A4 tem ~8,7 Mpx.
 - O texto é derivado do `image_to_data` (2 chamadas por imagem em vez de 4), cortando pela metade as execuções do Tesseract.
-- Na censura de PDF, toda página copiada sem caixa também é verificada por OCR (além do texto nativo). Se uma página com imagem não produzir nenhuma palavra e não estiver em branco, a censura falha com `422` em vez de devolver o arquivo — não existe verificação silenciosa de scan.
-- A verificação é por página de saída, não por documento: se o texto extraído, o nativo ou o OCR mostrarem mais ocorrências de um item selecionado do que caixas encontradas, a censura falha com `422` em vez de copiar a página. Um trecho partido em duas linhas exige uma caixa por segmento, e a mensagem identifica a página.
+- Na censura de PDF, toda página copiada sem caixa também é verificada por OCR (e pelo texto nativo somente quando `PDF_TEXTO_NATIVO=1`). Se uma página com imagem não produzir nenhuma palavra e não estiver em branco, a censura falha com `422` em vez de devolver o arquivo — não existe verificação silenciosa de scan.
+- A verificação é por página de saída, não por documento: se o texto extraído, o nativo (quando habilitado) ou o OCR mostrarem mais ocorrências de um item selecionado do que caixas encontradas, a censura falha com `422` em vez de copiar a página. Um trecho partido em duas linhas exige uma caixa por segmento, e a mensagem identifica a página.
 - `MAX_CARACTERES_TEXTO` (padrão: `900 000`) — teto aplicado ao texto extraído antes do Presidio/spaCy, inclusive em PDFs e imagens. Um `.txt`/`.csv`/`.log` maior recebe `413` com o motivo; o limite fica abaixo do `nlp.max_length` padrão do spaCy (`1 000 000`), que causaria `500`.
 - `IA_MAX_CARACTERES` (padrão: `20 000`) — só esse prefixo do texto, já com os dados confirmados mascarados, é enviado ao provedor quando a IA está ligada. O restante fica na API, limitando custo e volume de dado pessoal fora da infraestrutura.
 

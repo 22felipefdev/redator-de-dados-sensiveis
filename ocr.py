@@ -90,19 +90,14 @@ def decodificar_texto(conteudo: bytes) -> str | None:
     return None
 
 
-# Um scan pode carregar um rodapé/carimbo nativo e ainda assim ser imagem na
-# maior parte da página; nesse caso o OCR também precisa rodar.
-COBERTURA_IMAGEM_MINIMA = 0.4
+def texto_nativo_permitido() -> bool:
+    """C1: o texto nativo do PDF só entra quando a regra explícita habilita.
 
-
-def _imagens_cobrem_pagina(pagina) -> bool:
-    area = float(pagina.width) * float(pagina.height)
-    coberta = sum(
-        max(0.0, float(i["x1"]) - float(i["x0"]))
-        * max(0.0, float(i["bottom"]) - float(i["top"]))
-        for i in pagina.images
-    )
-    return area > 0 and coberta / area >= COBERTURA_IMAGEM_MINIMA
+    O padrão é desligado: todo PDF é lido como imagem de página. A configuração
+    é lida a cada chamada para que um opt-in do operador valha na requisição
+    seguinte, sem reinício do processo.
+    """
+    return os.getenv("PDF_TEXTO_NATIVO", "0") == "1"
 
 
 def _ocr_imagem(imagem, idioma="por"):
@@ -189,7 +184,7 @@ def _ocr_imagem(imagem, idioma="por"):
 
 
 def extrair_texto(caminho, idioma="por"):
-    """Extrai texto nativo e usa OCR como fallback em PDFs sem camada textual."""
+    """Lê PDFs como imagens; o texto nativo entra só com regra explícita (C1)."""
     arquivo = Path(caminho)
     extensao = arquivo.suffix.lower()
 
@@ -208,6 +203,7 @@ def extrair_texto(caminho, idioma="por"):
                 "Para ler PDFs, instale pdfplumber: python -m pip install pdfplumber"
             ) from erro
 
+        nativo_permitido = texto_nativo_permitido()
         textos = []
         with pdfplumber.open(arquivo) as pdf:
             total_paginas = len(pdf.pages)
@@ -218,17 +214,16 @@ def extrair_texto(caminho, idioma="por"):
             for numero, pagina in enumerate(pdf.pages, start=1):
                 verificar_prazo()
                 verificar_tamanho_pagina(pagina, numero)
-                texto = (pagina.extract_text() or "").strip()
-                # Algumas páginas podem ter texto e outras ser digitalizadas.
-                # Texto nativo curto não dispensa o OCR quando há imagem cobrindo
-                # a página (scan com carimbo/rodapé).
-                if not texto or _imagens_cobrem_pagina(pagina):
-                    imagem = _preparar_imagem(
-                        pagina.to_image(resolution=RESOLUCAO_DPI).original
-                    )
-                    ocr = _ocr_imagem(imagem, idioma).strip()
-                    if ocr and ocr not in texto:
-                        texto = f"{texto}\n{ocr}".strip()
+                imagem = _preparar_imagem(
+                    pagina.to_image(resolution=RESOLUCAO_DPI).original
+                )
+                ocr = _ocr_imagem(imagem, idioma).strip()
+                partes = [ocr]
+                if nativo_permitido:
+                    nativo = (pagina.extract_text() or "").strip()
+                    if nativo and nativo not in ocr:
+                        partes.insert(0, nativo)
+                texto = "\n".join(parte for parte in partes if parte).strip()
                 if texto:
                     textos.append(f"[Página {numero}]\n{texto}")
         resultado = "\n\n".join(textos)

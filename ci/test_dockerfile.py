@@ -143,6 +143,13 @@ class TesteComposeDeProducao(unittest.TestCase):
         self.assertEqual(ambiente["LIMPEZA_INTERVALO_SEGUNDOS"], "3600")
         self.assertEqual(ambiente["AUDIT_TENANT"], "${AUDIT_TENANT:-padrao}")
 
+    def test_producao_fixa_modo_scaneado_primeiro(self):
+        compose = yaml.safe_load(
+            (RAIZ / "docker-compose.prod.yml").read_text(encoding="utf-8")
+        )
+        ambiente = compose["services"]["api"]["environment"]
+        self.assertEqual(ambiente["PDF_TEXTO_NATIVO"], "0")
+
     def test_release_nao_sobrescreve_a_retencao(self):
         conteudo = (RAIZ / "docker-compose.release.yml").read_text(encoding="utf-8")
         self.assertNotIn("logging:", conteudo)

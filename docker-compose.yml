@@ -13,6 +13,8 @@ services:
       AUTH_TOKEN_ANALISAR: "${API_AUTH_TOKEN:-token-de-desenvolvimento}"
       AUTH_TOKEN_CENSURAR: "${API_AUTH_TOKEN:-token-de-desenvolvimento}"
       AUTH_TOKEN_AUDITAR: "${API_AUTH_TOKEN:-token-de-desenvolvimento}"
+      # C1: mesmo modo scaneado primeiro do ambiente de produção.
+      PDF_TEXTO_NATIVO: "0"
       # Laboratório de IA: desligado por padrão. A chave vem do .env da raiz
       # (interpolado pelo Compose), nunca do repositório.
       IA_CONTEXTO: "${IA_CONTEXTO:-0}"

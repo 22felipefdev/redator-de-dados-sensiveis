@@ -670,6 +670,85 @@ class TesteTrilhaProtegida(unittest.TestCase):
         self.assertTrue(dados["integro"])
 
 
+class TesteModoScaneadoPrimeiro(unittest.TestCase):
+    """C1: PDF é lido por OCR; texto nativo só entra com regra explícita."""
+
+    def extrair(self, conteudo: bytes) -> str:
+        with tempfile.TemporaryDirectory() as diretorio:
+            caminho = Path(diretorio) / "documento.pdf"
+            caminho.write_bytes(conteudo)
+            return ocr.extrair_texto(caminho, idioma="por")
+
+    def test_pdf_100_percento_texto_nativo_chama_ocr(self):
+        with patch.object(
+            ocr, "_ocr_imagem", return_value="CPF: 529.982.247-25"
+        ) as simulado:
+            texto = self.extrair(pdf_texto("CPF: 529.982.247-25"))
+        self.assertTrue(simulado.called)
+        self.assertIn("529.982.247-25", texto)
+
+    def test_texto_nativo_so_entra_com_opt_in(self):
+        with (
+            patch.dict(os.environ, {"PDF_TEXTO_NATIVO": "0"}),
+            patch.object(ocr, "_ocr_imagem", return_value="OCR: valor-lido"),
+        ):
+            texto = self.extrair(pdf_texto("NATIVO: valor-oculto"))
+        self.assertIn("OCR: valor-lido", texto)
+        self.assertNotIn("valor-oculto", texto)
+
+    def test_texto_nativo_entra_com_opt_in(self):
+        with (
+            patch.dict(os.environ, {"PDF_TEXTO_NATIVO": "1"}),
+            patch.object(ocr, "_ocr_imagem", return_value="OCR: valor-lido"),
+        ):
+            texto = self.extrair(pdf_texto("NATIVO: valor-oculto"))
+        self.assertIn("OCR: valor-lido", texto)
+        self.assertIn("NATIVO: valor-oculto", texto)
+
+    def test_censura_nao_usa_palavras_nativas_sem_opt_in(self):
+        with (
+            patch.dict(os.environ, {"PDF_TEXTO_NATIVO": "0"}),
+            patch.object(
+                censura,
+                "_palavras_nativas",
+                side_effect=AssertionError("nativo não deveria entrar"),
+            ),
+        ):
+            resposta = cliente.post(
+                "/api/censurar",
+                files={
+                    "arquivo": (
+                        "nativo.pdf",
+                        pdf_texto("CPF: 123.456.789-09"),
+                        "application/pdf",
+                    )
+                },
+                data={"itens": selecao_json(("123.456.789-09", "CPF"))},
+            )
+        self.assertEqual(resposta.status_code, 200)
+
+    def test_censura_usa_palavras_nativas_com_opt_in(self):
+        with (
+            patch.dict(os.environ, {"PDF_TEXTO_NATIVO": "1"}),
+            patch.object(
+                censura, "_palavras_nativas", wraps=censura._palavras_nativas
+            ) as nativas,
+        ):
+            resposta = cliente.post(
+                "/api/censurar",
+                files={
+                    "arquivo": (
+                        "nativo.pdf",
+                        pdf_texto("CPF: 123.456.789-09"),
+                        "application/pdf",
+                    )
+                },
+                data={"itens": selecao_json(("123.456.789-09", "CPF"))},
+            )
+        self.assertEqual(resposta.status_code, 200)
+        self.assertTrue(nativas.called)
+
+
 class TesteExtracaoDeTexto(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
@@ -704,12 +783,13 @@ class TesteExtracaoDeTexto(unittest.TestCase):
         self.assertIn("529.982.247-25", texto)
         self.assertIn("Assinado digitalmente", texto)
 
-    def test_pdf_100_percento_texto_nativo_nao_chama_ocr(self):
+    def test_pdf_100_percento_texto_nativo_tambem_chama_ocr(self):
         conteudo = pdf_texto("CPF: 529.982.247-25")
         with patch.object(
-            ocr, "_ocr_imagem", side_effect=AssertionError("OCR nao deveria rodar")
-        ):
+            ocr, "_ocr_imagem", return_value="CPF: 529.982.247-25"
+        ) as simulado:
             texto = self.extrair(conteudo)
+        self.assertTrue(simulado.called)
         self.assertIn("529.982.247-25", texto)
 
 
@@ -1462,11 +1542,13 @@ class TesteCnpjAlfanumerico(unittest.TestCase):
             [(item.tipo, item.dado) for item in relatorio.itens],
         )
 
-        resposta = cliente.post(
-            "/api/censurar",
-            files={"arquivo": ("cnpj.pdf", pdf_texto(texto), "application/pdf")},
-            data={"itens": selecao_json(("12ABC34501DE35", "CNPJ"))},
-        )
+        # PDF 100% nativo: entra pela regra explícita do C1.
+        with patch.dict(os.environ, {"PDF_TEXTO_NATIVO": "1"}):
+            resposta = cliente.post(
+                "/api/censurar",
+                files={"arquivo": ("cnpj.pdf", pdf_texto(texto), "application/pdf")},
+                data={"itens": selecao_json(("12ABC34501DE35", "CNPJ"))},
+            )
         self.assertEqual(resposta.status_code, 200)
         with pdfplumber.open(io.BytesIO(resposta.content)) as resultado:
             texto_saida = resultado.pages[0].extract_text() or ""
@@ -2302,6 +2384,12 @@ def selecao_json(*pares: tuple[str, ...]) -> str:
 
 
 class TesteCensura(unittest.TestCase):
+    def setUp(self):
+        # Vários casos usam PDF 100% nativo; o C1 exige a regra explícita.
+        ambiente = patch.dict(os.environ, {"PDF_TEXTO_NATIVO": "1"})
+        ambiente.start()
+        self.addCleanup(ambiente.stop)
+
     def test_imagem_censurada_remove_pixels(self):
         resposta = cliente.post(
             "/api/censurar",
@@ -2992,15 +3080,17 @@ class TestEmailQuebrado(unittest.TestCase):
         # O raster lê "@exampl" como "Qiexamepl"; as caixas vêm do texto
         # nativo e o campo ao lado ("Idade 34") precisa permanecer.
         pdf = pdf_texto(["Email mariana.almeida@exampl Idade 34", "e.com"])
-        resposta = cliente.post(
-            "/api/censurar",
-            files={"arquivo": ("atestado.pdf", pdf, "application/pdf")},
-            data={
-                "itens": selecao_json(
-                    ("mariana.almeida@example.com", "E-mail")
-                )
-            },
-        )
+        # Caixas nativas só entram pela regra explícita do C1.
+        with patch.dict(os.environ, {"PDF_TEXTO_NATIVO": "1"}):
+            resposta = cliente.post(
+                "/api/censurar",
+                files={"arquivo": ("atestado.pdf", pdf, "application/pdf")},
+                data={
+                    "itens": selecao_json(
+                        ("mariana.almeida@example.com", "E-mail")
+                    )
+                },
+            )
         self.assertEqual(resposta.status_code, 200)
         with pdfplumber.open(io.BytesIO(resposta.content)) as resultado:
             pagina = resultado.pages[0]
@@ -3016,6 +3106,12 @@ class TestEmailQuebrado(unittest.TestCase):
 
 
 class TesteHigienePdf(unittest.TestCase):
+    def setUp(self):
+        # O PDF de teste tem texto nativo; o C1 exige a regra explícita.
+        ambiente = patch.dict(os.environ, {"PDF_TEXTO_NATIVO": "1"})
+        ambiente.start()
+        self.addCleanup(ambiente.stop)
+
     def test_saida_nao_guarda_objetos_ocultos(self):
         resposta = cliente.post(
             "/api/censurar",

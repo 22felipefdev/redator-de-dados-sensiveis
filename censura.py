@@ -8,7 +8,11 @@ import pytesseract
 from PIL import Image, ImageDraw, ImageFont, ImageOps
 
 from detector import identificar_dados_sensiveis
-from ocr import RESOLUCAO_DPI, verificar_tamanho_pagina
+from ocr import (
+    RESOLUCAO_DPI,
+    texto_nativo_permitido,
+    verificar_tamanho_pagina,
+)
 from prazo import chamar_tesseract, verificar as verificar_prazo
 from presidio_detector import analisar_texto
 from regex_parser import QUEBRA_LINHA, extrair_evidencias
@@ -643,9 +647,10 @@ def censurar_pdf(conteudo: bytes, texto: str, itens: list[dict]) -> bytes:
     """Censura o PDF rasterizando só as páginas com item selecionado.
 
     Página sem item selecionado é copiada preservando o texto. A saída é
-    montada do zero com pikepdf e a verificação final cobre também o texto
-    nativo das páginas copiadas, que o OCR não enxerga.
+    montada do zero com pikepdf. O texto nativo entra como caixa e evidência
+    apenas com `PDF_TEXTO_NATIVO=1`; por padrão a página é provada pelo OCR.
     """
+    nativo_permitido = texto_nativo_permitido()
     alvos, literais, modos, tipos = _alvos_selecionados(texto, itens)
     if not alvos:
         raise CensuraNaoVerificadaError(
@@ -667,10 +672,10 @@ def censurar_pdf(conteudo: bytes, texto: str, itens: list[dict]) -> bytes:
             imagem = (
                 pagina.to_image(resolution=RESOLUCAO_DPI).original.convert("RGB")
             )
-            # Texto nativo primeiro: o OCR pode corromper '@' e letras, mas as
-            # caixas do PDF são exatas. Páginas digitalizadas não têm nativo.
-            texto_nativo = pagina.extract_text() or ""
-            palavras_nativas = _palavras_nativas(pagina)
+            # C1: sem opt-in, a página é tratada como imagem e o nativo não
+            # entra nem como caixa, nem como fonte de verificação.
+            texto_nativo = (pagina.extract_text() or "") if nativo_permitido else ""
+            palavras_nativas = _palavras_nativas(pagina) if nativo_permitido else []
             palavras_ocr = _palavras_ocr(imagem)
             palavras = palavras_nativas + palavras_ocr
             caixas_alvos = []
