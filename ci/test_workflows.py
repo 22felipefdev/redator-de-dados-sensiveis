@@ -138,6 +138,20 @@ class TesteConfiguracaoDoProxy(unittest.TestCase):
                 self.assertTrue(linha.endswith(";"), linha)
         self.assertEqual(profundidade, 0)
 
+    def test_nginx_exige_tls_e_hsts(self):
+        conteudo = (RAIZ / "web" / "nginx.conf").read_text(encoding="utf-8")
+        for trecho in (
+            "listen 8080;",
+            "return 301 https://$host$request_uri;",
+            "listen 8443 ssl;",
+            "ssl_certificate /etc/nginx/certs/fullchain.pem;",
+            "ssl_certificate_key /etc/nginx/certs/privkey.pem;",
+            "ssl_protocols TLSv1.2 TLSv1.3;",
+            'add_header Strict-Transport-Security "max-age=31536000; includeSubDomains" always;',
+        ):
+            with self.subTest(trecho=trecho):
+                self.assertIn(trecho, conteudo)
+
     def test_nginx_oculta_versao_e_adiciona_headers_de_seguranca(self):
         conteudo = (RAIZ / "web" / "nginx.conf").read_text(encoding="utf-8")
         self.assertIn("server_tokens off;", conteudo)

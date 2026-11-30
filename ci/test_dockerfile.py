@@ -98,8 +98,24 @@ class TesteComposeDeProducao(unittest.TestCase):
             (RAIZ / "docker-compose.prod.yml").read_text(encoding="utf-8")
         )
         portas = compose["services"]["web"].get("ports", [])
-        self.assertEqual(len(portas), 1)
+        self.assertEqual(len(portas), 2)
         self.assertTrue(portas[0].endswith(":8080"))
+        self.assertTrue(portas[1].endswith(":8443"))
+
+    def test_web_monta_certificados_tls_fora_do_repositorio(self):
+        compose = yaml.safe_load(
+            (RAIZ / "docker-compose.prod.yml").read_text(encoding="utf-8")
+        )
+        web = compose["services"]["web"]
+        api = compose["services"]["api"]
+        self.assertIn(
+            "${TLS_CERT_DIR:?Defina TLS_CERT_DIR com fullchain.pem e privkey.pem}:/etc/nginx/certs:ro",
+            web.get("volumes", []),
+        )
+        self.assertIn(
+            "https://localhost:${WEB_PORT:-5173}",
+            api.get("environment", {}).get("CORS_ORIGINS", ""),
+        )
 
 
 class TesteGitignore(unittest.TestCase):
@@ -110,7 +126,7 @@ class TesteGitignore(unittest.TestCase):
             for linha in linhas
             if linha.strip() and not linha.strip().startswith("#")
         }
-        for entrada in (".idea/", ".env"):
+        for entrada in (".idea/", ".env", "certs/"):
             with self.subTest(entrada=entrada):
                 self.assertIn(entrada, entradas)
 

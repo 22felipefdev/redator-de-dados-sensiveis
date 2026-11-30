@@ -58,10 +58,11 @@ docker compose up -d --build
 Produção, sem recarga de código e com rootfs somente leitura:
 
 ```bash
-API_PORT=8001 WEB_PORT=5174 docker compose -f docker-compose.prod.yml up -d --build
+API_PORT=8001 HTTP_PORT=8081 WEB_PORT=5174 \
+TLS_CERT_DIR=/caminho/para/certificados docker compose -f docker-compose.prod.yml up -d --build
 ```
 
-Nesse modo a API é publicada apenas em `127.0.0.1:${API_PORT}` (diagnóstico local); o acesso externo deve passar pelo Nginx do front, que aplica limite de corpo, rate limit e os headers de segurança. O compose de release não sobrescreve essa porta.
+O diretório informado em `TLS_CERT_DIR` precisa conter `fullchain.pem` e `privkey.pem` legíveis pelo usuário `101` do container; nenhum certificado entra no repositório. O Nginx redireciona `HTTP_PORT` para HTTPS em `WEB_PORT`, aplica TLS 1.2/1.3, HSTS, limite de corpo, rate limit e headers de segurança. A API continua publicada apenas em `127.0.0.1:${API_PORT}` (diagnóstico local), e o compose de release não sobrescreve essa porta.
 
 Deploy por digest (os valores vêm dos artefatos `evidencias-api` e `evidencias-web` do Release):
 
@@ -221,7 +222,7 @@ O OCR do Tesseract é protegido contra documentos grandes ou travados:
 - `.env` e `.idea/` estão no `.gitignore` da raiz: o segundo evita que configurações locais da IDE entrem no repositório (antes só o `workspace.xml` era ignorado, dentro da própria pasta).
 - `.gitattributes` marca `.env*`, `.idea/` e `eval/` com `export-ignore`: mesmo que algum desses arquivos entre no índice, `git archive --format=zip` não os inclui no pacote compartilhado.
 - O `Content-Disposition` das respostas não usa o nome cru do cliente: caminhos, caracteres de controle, aspas e `;` são removidos, o nome é limitado e enviado como `filename=` ASCII mais `filename*=UTF-8''...` (RFC 5987).
-- O Nginx não anuncia a versão (`server_tokens off`), envia CSP, `nosniff`, `X-Frame-Options`, `Referrer-Policy` e `Permissions-Policy` com `always`, e limita requisições por IP (`api`: 10 r/s, burst 20; estáticos: 30 r/s, burst 60; excesso retorna `429`). Não há HSTS: o container escuta HTTP e o cabeçalho deve ser definido na camada TLS que termina a conexão.
+- O Nginx redireciona HTTP para HTTPS no próprio container (portas internas `8080`/`8443`), usa TLS 1.2/1.3 com certificados montados de `TLS_CERT_DIR`, envia HSTS, não anuncia a versão (`server_tokens off`), envia CSP, `nosniff`, `X-Frame-Options`, `Referrer-Policy` e `Permissions-Policy` com `always`, e limita requisições por IP (`api`: 10 r/s, burst 20; estáticos: 30 r/s, burst 60; excesso retorna `429`).
 
 ## Release
 
