@@ -2900,6 +2900,48 @@ class TesteSeparacaoDeBlocos(unittest.TestCase):
             )
 
 
+class TesteCpfInvalidoParaRevisao(unittest.TestCase):
+    """CPF inválido é pista para revisão, nunca dado confirmado."""
+
+    def _analisar(self, texto: str):
+        return cliente.post(
+            "/api/analisar",
+            files={"arquivo": ("cpf.txt", texto.encode("utf-8"), "text/plain")},
+        )
+
+    def test_cpf_invalido_com_rotulo_vai_para_revisar(self):
+        resposta = self._analisar("CPF: 123.456.789-00")
+        corpo = resposta.json()
+        self.assertNotIn(
+            "CPF", {item["tipo"] for item in corpo["itens"]}
+        )
+        revisados = [
+            item for item in corpo["revisar"] if item["tipo"] == "CPF"
+        ]
+        self.assertEqual(len(revisados), 1)
+        self.assertEqual(revisados[0]["dado"], "123.456.789-00")
+        self.assertTrue(revisados[0]["revisar"])
+        self.assertFalse(revisados[0]["selecionar_por_padrao"])
+
+    def test_cpf_valido_continua_confirmado_e_nao_vai_para_revisar(self):
+        corpo = self._analisar("CPF: 678.085.841-26").json()
+        self.assertIn(
+            ("CPF", "678.085.841-26"),
+            {(item["tipo"], item["dado"]) for item in corpo["itens"]},
+        )
+        self.assertNotIn(
+            "CPF", {item["tipo"] for item in corpo["revisar"]}
+        )
+
+    def test_numero_sem_rotulo_nao_vira_cpf_de_revisao(self):
+        corpo = self._analisar("Protocolo 56413953767").json()
+        self.assertNotIn("CPF", {item["tipo"] for item in corpo["revisar"]})
+
+    def test_detector_padrao_nao_popula_cpf_invalido(self):
+        relatorio = identificar_dados_sensiveis("CPF: 123.456.789-00")
+        self.assertEqual(relatorio.revisar, [])
+
+
 class TesteCampoDeRevisao(unittest.TestCase):
     """O NER local sugere, mas não entra nos itens confirmados nem no gate."""
 

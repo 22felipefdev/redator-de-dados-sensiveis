@@ -222,6 +222,19 @@ def identificar_dados_sensiveis(
         from presidio_detector import analisar_entidades_locais
 
         ja_vistos = {_chave_revisao(item.dado) for item in relatorio.itens}
+        for valor in extrair_cpfs_invalidos(texto):
+            chave = _chave_revisao(valor)
+            if chave in ja_vistos:
+                continue
+            ja_vistos.add(chave)
+            relatorio.revisar.append(
+                ItemSensivel(
+                    dado=valor,
+                    tipo="CPF",
+                    risco="alto",
+                    revisar=True,
+                )
+            )
         for entidade in analisar_entidades_locais(texto):
             chave = _chave_revisao(entidade["dado"])
             if not chave or chave in ja_vistos:

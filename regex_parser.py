@@ -56,6 +56,15 @@ PADRAO_CPF = re.compile(
     r"[0-9]{3}[.\- \t][0-9]{3}[.\- \t][0-9]{3}[.\- \t][0-9]{2})"
     r"(?![0-9])"
 )
+# CPF com rótulo cujos dígitos verificadores falharam: serve só como pista de
+# revisão. Sem rótulo, qualquer protocolo de 11 dígitos viraria "CPF inválido".
+PADRAO_CPF_INVALIDO = re.compile(
+    r"\b(?:cpf|cadastro[ \t]+de[ \t]+pessoa[ \t]+f[íi]sica|contribuinte)\b"
+    r"[ \t]*[:#=\-]?[ \t]*(?:\r?\n[ \t]*)?"
+    r"(?P<valor>(?<![0-9])(?:[0-9]{11}|"
+    r"[0-9]{3}[.\- \t][0-9]{3}[.\- \t][0-9]{3}[.\- \t][0-9]{2})(?![0-9]))",
+    re.IGNORECASE,
+)
 PADRAO_CNPJ = re.compile(
     r"(?<![A-Z0-9])(?:"
     r"[A-Z0-9]{12}[0-9]{2}|"
@@ -367,6 +376,16 @@ def extrair_cpfs_validos(texto: str) -> list[str]:
 
     return list(dict.fromkeys(
         cpf for cpf in candidatos if validar_cpf(cpf)
+    ))
+
+
+def extrair_cpfs_invalidos(texto: str) -> list[str]:
+    """CPFs rotulados reprovados no dígito verificador, para revisão humana."""
+    candidatos = (
+        m.group("valor") for m in PADRAO_CPF_INVALIDO.finditer(texto)
+    )
+    return list(dict.fromkeys(
+        valor for valor in candidatos if not validar_cpf(valor)
     ))
 
 

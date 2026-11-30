@@ -11,7 +11,7 @@ A API não devolve o documento: responde com os trechos detectados, classificaç
 
 Além de CPF, CNPJ, RG, cartão, e-mail, telefone, data de nascimento, ofício, agência, conta e PIX, o backend confirma **CEP, CNH, título e PIS/NIS** quando regex e Presidio concordam. CEP sem hífen e os demais documentos exigem rótulo explícito: números de protocolo ou tabela não viram documento só por terem 8 a 12 dígitos. Se um desses valores for igual a um CPF confirmado, o CPF prevalece na classificação.
 
-`POST /api/analisar` também devolve `revisar`: pessoa (`NOME_PESSOA`) e local (`LOCALIZACAO`) vistos pelo NER local, fora de `itens`. São sugestões com `revisar: true` e `selecionar_por_padrao: false`: não entram no baseline de recall/FP, não são pré-marcadas e não revelam modelo, fornecedor nem chave. Quem decide a censura continua sendo o cliente.
+`POST /api/analisar` também devolve `revisar`: pessoa (`NOME_PESSOA`), local (`LOCALIZACAO`) e CPF inválido **com rótulo** (ex.: `CPF: 123.456.789-00`), fora de `itens`. São sugestões com `revisar: true` e `selecionar_por_padrao: false`: não entram no baseline de recall/FP, não são pré-marcadas e não revelam modelo, fornecedor nem chave. Um número sem rótulo não vira "CPF inválido" — o corpus tem 59 números de protocolo que passariam no validador. Quem decide a censura continua sendo o cliente.
 
 ## Estrutura
 
