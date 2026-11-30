@@ -13,15 +13,16 @@
 - A API detecta dados por **regex + Presidio locais**; Tesseract faz OCR local; nenhum texto bruto volta na resposta da análise.
 - A redação é aplicada no navegador para imagem/PDF; `/api/censurar` também existe para redação no servidor.
 - Não há **autenticação, autorização, tenant, auditoria persistente, retenção/apagamento formal** implementados no código da API.
-- `IA_CONTEXTO` é **opt-in**, desligado por padrão e fora do gate determinístico. Quando ligado, o texto mascarado dos confirmados pode sair para provedor externo.
+- `IA_CONTEXTO` é **opt-in**, desligado por padrão e fora do gate determinístico. Quando ligado, o texto **com os trechos confirmados mascarados por `█`** pode sair para provedor externo; sugestões sobrepostas a confirmados são descartadas. A auditoria do Copilot afirma “texto integral”, mas isso está desatualizado em relação ao código atual.
 - O corpus sintético local serve para o gate de recall/FP, mas **não é corpus representativo de documentos profissionais reais**.
+- CEP, CNH, título, PIS/NIS, NER local (`PERSON`/`LOCATION`) e CPF inválido rotulado já estão implementados. A auditoria do Copilot está desatualizada onde afirma que telefone, CEP, CNH ou dados bancários não existem. Ainda faltam, por exemplo, endereço completo, passaporte e validação/calibração mais ampla.
 - Existe verificação por página e falha fechada para página escaneada sem palavras reconhecidas, além de limites de OCR e tamanho de corpo.
 
 ### 1.2 Situação desejada (para aprovação do DPO)
-1. **Isolamento forte:**TLS no acesso, API em rede privada, sem egress de IA por padrão, sem cache de conteúdo sensível, arquivos temporários efêmeros e apagados.
+1. **Isolamento forte:** TLS no acesso, API em rede privada, sem egress de IA por padrão, sem cache de conteúdo sensível, arquivos temporários efêmeros e apagados.
 2. **Consistência para PDF escaneado:** pipeline fixo de OCR/pré-processamento, decisão explícita entre “texto nativo” e “OCR”, verificação por página e falha fechada em caso ambíguo.
 3. **Conformidade operacional:** trilha de auditoria sem PII, retenção e apagamento definidos, responsáveis e evidências.
-4. **Qualidade mensurável:** corpus versionado de documentos escaneados anonimizados, métricas por classe de dado e por página, execução periódica.
+4. **Qualidade mensurável:** corpus versionado de documentos escaneados anonimizados, métricas por classe de dado e por página, execução periódica, testes de segurança/fuzzing/performance.
 5. **Fluxo de saída completo:** redação confiável para PDF/image e regra explícita para arquivos de texto (redação real ou recusa).
 
 ---
@@ -41,8 +42,10 @@ Cada passo abaixo tem **critério de aceite** que pode ser verificado por teste,
 | A5 | Proibir **cache de conteúdo sensível** em memória | Nenhum objeto em processo guarda texto do documento entre requisições; cache existente é invalidado ao final da requisição | Revisão de código + teste de requisições repetidas com payloads distintos |
 | A6 | Definir **diretório temporário efêmero** e apagar após resposta/falha | Upload temporário removido em sucesso e exceção; sem arquivos órfãos após 24 h | Teste automatizado + rotina de limpeza documentada |
 | A7 | Separar ambientes e segredos (dev, homologação, produção) | Chaves e configurações nunca versionadas; `.env` fora do Git; segredos gerenciados pelo cofre corporativo | Política de segredos + varredura (Gitleaks) verde |
+| A8 | Proteger temporários por requisição com permissões restritas | Diretório `0700`, namespace por requisição, limpeza em sucesso/falha/crash, sem exposição entre tenants | Teste de permissões + revisão de código |
+| A9 | Exigir **consentimento/autorização por documento** se IA externa for usada | Sem aprovação explícita, a requisição com `IA_CONTEXTO=1` é rejeitada; política registra finalidade e categoria permitida | Teste de rota + registro de aprovação |
 
-**Status atual:** A3, A7 parcialmente atendidos; A1/A2 parcialmente (loopback + Nginx/headers/rate limit); A5/A6 pendentes de formalização e teste; A4 depende de decisão do DPO.
+**Status atual:** A3, A7 parcialmente atendidos; A1/A2 parcialmente (loopback + Nginx/headers/rate limit); A5/A6/A8/A9 pendentes de formalização e teste; A4 depende de decisão do DPO. A auditoria do Copilot corrobora A1–A7; A8/A9 vêm do detalhamento dela.
 
 ---
 
@@ -55,8 +58,9 @@ Cada passo abaixo tem **critério de aceite** que pode ser verificado por teste,
 | B3 | Registrar evento de auditoria **sem conteúdo sensível** | Cada evento contém: timestamp, id de correlação, tenant/unidade, tipo de arquivo, tamanho, páginas, contagens por tipo, decisão e duração; nunca valores detectados nem texto | Evento estruturado em log/JSON + exemplo anonimizado |
 | B4 | Definir retenção e apagamento | TTL de arquivos temporários, TTL de logs e prazo de apagamento aprovados; rotina automática existe | Política assinada + job/teste de limpeza |
 | B5 | Tornar a saída rastreável | Cada resposta de censura recebe `id` de correlação; a trilha permite reconstruir a decisão sem expor o dado | Exemplo de resposta + evento de auditoria associado |
+| B6 | Proteger a trilha contra alteração | Eventos append-only, hash encadeado ou storage imutável, controle de acesso separado para `auditar` | Revisão de storage + política de retenção |
 
-**Status atual:** B1/B2 não implementados; B3/B4/B5 pendentes. Esta fase é **bloqueadora** para “uso empresarial irrestrito”; para piloto controlado, pode ser substituída por controle de acesso na rede + registro manual, desde que o DPO aceite.
+**Status atual:** B1/B2 não implementados; B3/B4/B5/B6 pendentes. Esta fase é **bloqueadora** para “uso empresarial irrestrito”; para piloto controlado, pode ser substituída por controle de acesso na rede + registro manual, desde que o DPO aceite.
 
 > Nota de privacidade: o sistema já evita devolver o texto bruto na resposta e evita expor fornecedor/modelo/chave. A auditoria proposta preserva essa propriedade.
 
@@ -74,8 +78,14 @@ Cada passo abaixo tem **critério de aceite** que pode ser verificado por teste,
 | C6 | Cobertura de classes relevantes para documento profissional | CPF/CNPJ/RG/CNH/título/PIS-NIS/CEP/e-mail/telefone/conta/agência/PIX confirmados por regra; nome/local e CPF inválido rotulado apenas em `revisar` | Testes e contrato da API atualizados |
 | C7 | Saída de PDF sem resíduo | Arquivo censurado não contém o dado original em camada de texto extraível; página escaneada sem OCR confiável não é copiada sem tarja | Testes de censura + amostra de validação |
 | C8 | Arquivos de texto | Regra explícita: censura real no `.txt` **ou** recusa com mensagem clara; nunca “original com aviso” silencioso | Teste de ponta a ponta para `.txt` |
+| C9 | Sanitização real de PDF (bloqueante) | Não confiar apenas em overlay/renderização: remover metadados, anexos, JavaScript, links, anotações, camadas ocultas e objetos fora das páginas; regenerar PDF limpo | Teste pós-sanitização com PDFs complexos + revisão de segurança |
+| C10 | Validação pós-redação obrigatória | Após gerar o arquivo, reextrair texto/camadas e confirmar ausência dos valores censurados; falhar fechado se não der para provar | Relatório de validação por job + teste automatizado |
+| C11 | Normalização controlada antes da detecção | NFKC, remoção de invisíveis, quebras e separadores padronizados com tabela de offsets; preservar confiança OCR vs. texto nativo | Testes Unicode/OCR + revisão de offsets |
+| C12 | Limites duros contra PDF malicioso | Limite de páginas, DPI, megapixels, tempo por página, memória, expansão/decompression bombs e processamento em sandbox | Testes de bomb/fuzz + configuração versionada |
 
-**Status atual:** C3/C6/C7 parcialmente atendidos; C1/C2/C4/C5/C8 pendentes. Item 21 já entrega base importante para C3/C7.
+> A auditoria do Copilot classificou a sanitização de PDF como **CRÍTICO**: a redação visual/renderização por página não prova que metadados, anexos ou objetos ocultos foram removidos. C9/C10 passam a ser tratadas como bloqueantes antes de qualquer uso empresarial.
+
+**Status atual:** C3/C6/C7 parcialmente atendidos; C1/C2/C4/C5/C8/C9/C10/C11/C12 pendentes. Item 21 já entrega base importante para C3/C7. CEP/CNH/título/PIS-NIS e NER já entregues em C6.
 
 ---
 
@@ -88,8 +98,10 @@ Cada passo abaixo tem **critério de aceite** que pode ser verificado por teste,
 | D3 | Manter gate determinístico | `python ci/verificar.py --web web` verde com recall ≥99% e FP ≤2 no corpus sintético atual | Saída do gate no CI |
 | D4 | Executar avaliação realista periodicamente | Job semanal/noturno sobre corpus representativo, com limites de variação aceitos pelo DPO | Histórico de execuções e comparativo |
 | D5 | Registrar incidentes e falsos negativos | Cada falha real vira caso de teste ou ajuste de regra, sem alterar ground truth sem aprovação | Log de incidentes + commits de teste |
+| D6 | Testes de segurança e robustez | Fuzzing de PDF/imagem, polyglot/MIME, path traversal, decompression bomb, anexos/metadados, concorrência e benchmark do limite de 20 MiB | Suíte `security`/`performance` + relatórios |
+| D7 | Tornar baseline obrigatório no CI | Gate falha quando corpus versionado estiver ausente ou divergente do contrato aprovado | Configuração do CI + execução verde |
 
-**Status atual:** D3 atendido; D1/D2/D4/D5 pendentes. O corpus local `eval/corpus/` existe para diagnóstico, mas **não é versionado** e é sintético — não substitui D1.
+**Status atual:** D3 atendido; D1/D2/D4/D5/D6/D7 pendentes. O corpus local `eval/corpus/` existe para diagnóstico, mas **não é versionado** e é sintético — não substitui D1.
 
 ---
 
@@ -101,6 +113,8 @@ Cada passo abaixo tem **critério de aceite** que pode ser verificado por teste,
 | E2 | Fila persistente para OCR pesado | Picos não derrubam a API; retries e backpressure configurados | Diagrama + teste de carga |
 | E3 | Métricas e alertas | Latência por página, erros de OCR, taxa de revisão, tamanho de fila e tempo de limpeza são observáveis | Dashboard + politica de alerta |
 | E4 | Runbook de incidentes | Passos para conter vazamento, revogar acesso, apagar artefatos e comunicar | Documento aprovado |
+| E5 | Separação de camadas e interfaces | `domain`, `application`, `adapters`, `infra`; OCR, detector e sanitizador substituíveis por configuração | Diagrama + testes de contrato |
+| E6 | Configuração validada no startup | Variáveis obrigatórias com ranges e fail-fast; CORS sem fallback permissivo em produção | Testes de startup + config versionada |
 
 **Status atual:** não implementado; recomendado após Fase A–D, ou antes se o volume de página/hora for alto.
 
@@ -108,14 +122,14 @@ Cada passo abaixo tem **critério de aceite** que pode ser verificado por teste,
 
 ## 3. Sequência recomendada de execução (checklist)
 
-1. **A1–A7:** fechar isolamento e egress; obter decisão formal sobre IA externa.
-2. **B1–B5:** autenticação/autorização + auditoria/retensão/apagamento (mesmo que implementados no edge no início).
-3. **C1–C8:** homologar pipeline “somente escaneado” com corpus de impressora; fixar OCR e regras de ambiguidade.
-4. **D1–D5:** medir recall/FP por classe e por layout; registrar evidências para o DPO.
-5. **E1–E4:** escalar e operar com filas, limites e observabilidade.
+1. **A1–A9:** fechar isolamento e egress; obter decisão formal sobre IA externa e consentimento por documento.
+2. **B1–B6:** autenticação/autorização + auditoria/retensão/apagamento (mesmo que implementados no edge no início).
+3. **C1–C12, com C9/C10 primeiro:** homologar sanitização real e validação pós-redação; depois pipeline “somente escaneado”, OCR fixo e regras de ambiguidade.
+4. **D1–D7:** medir recall/FP por classe e por layout; registrar evidências, fuzzing/segurança e baseline obrigatório.
+5. **E1–E6:** escalar e operar com filas, limites, observabilidade e camadas separadas.
 
-**Marco mínimo para piloto controlado:** A1–A7 + C1–C8 + B3/B4 com aprovação do DPO.  
-**Marco para uso empresarial irrestrito:** Fases A–E completas e evidências aprovadas.
+**Marco mínimo para piloto controlado:** A1–A9 + C1–C12 + B3/B4 com aprovação do DPO.
+**Marco para uso empresarial irrestrito:** Fases A–E completas e evidências aprovadas. **C9/C10 são bloqueantes mesmo para piloto se o arquivo for chamado de “censurado”.**
 
 ---
 
@@ -126,9 +140,10 @@ Cada passo abaixo tem **critério de aceite** que pode ser verificado por teste,
 - Campo `revisar` separado de `itens`, com NER local e CPF inválido rotulado, nunca pré-marcado.
 - Verificação por página e limpeza de arquivo com tarja por ocorrência em PDF/image.
 - Gate determinístico com recall ≥99% e FP ≤2 sobre o corpus sintético atual.
+- Novos tipos já implementados após a auditoria: CEP, CNH, título, PIS/NIS, NER local e CPF inválido rotulado em `revisar`.
 - Documentação de limites de OCR, tamanho de corpo e mask antes de IA (quando `IA_CONTEXTO=1`).
 
-**Não entregar como se fosse conformidade concluída:** autenticação, autorização, auditoria persistente, retenção/apagamento automáticos, corpus real versionado, pipeline “somente escaneado” homologado, ou modo SaaS multi-tenant.
+**Não entregar como se fosse conformidade concluída:** autenticação, autorização, auditoria persistente, retenção/apagamento automáticos, corpus real versionado, pipeline “somente escaneado” homologado, sanitização real de PDF com validação pós-redação, ou modo SaaS multi-tenant.
 
 ---
 
@@ -140,7 +155,9 @@ Cada passo abaixo tem **critério de aceite** que pode ser verificado por teste,
 | Envio de texto a provedor externo | Alto | A3/A4 + mascaramento existente |
 | PII em cache/log/temporário | Alto | A5/A6 + B3 |
 | Falso negativo em PDF escaneado de baixa qualidade | Alto | C1–C5 + D1/D2 |
-| Redação incompleta em PDF complexo | Alto | C7 + teste pós-censura |
+| Redação incompleta em PDF complexo | Alto | C7/C9/C10 + teste pós-censura |
+| Metadados/anexos/objetos ocultos sobrevivem à censura | Alto | C9/C10 + D6 |
+| PDF malicioso ou imagem gigante causa DoS | Alto | C12 + D6 + fila/sandbox em E2 |
 | Texto devolvido sem redação | Médio/Alto | C8 |
 | Falsos positivos gerando revisão excessiva | Médio | D2/D4 + campo `revisar` separado |
 | Indisponibilidade em pico de OCR | Médio | E1/E2/E3 |
@@ -152,5 +169,6 @@ Cada passo abaixo tem **critério de aceite** que pode ser verificado por teste,
 | Data | Versão | Mudança |
 | --- | --- | --- |
 | 2026-11-30 | 1.0 | Primeira entrega ao DPO: plano em fases A–E, escopo de PDF escaneado, isolamento e marcos de aprovação. |
+| 2026-11-30 | 1.1 | Consolidação da auditoria do Copilot: sanitização real e validação pós-redação como bloqueantes, hardening PDF/OCR, consentimento por documento, testes de segurança/fuzzing/performance, camadas e config fail-fast; correção de achados desatualizados. |
 
 > Este documento é um **plano**, não um relatório de conformidade. A aprovação final depende de evidências das fases acima e da avaliação do DPO.
