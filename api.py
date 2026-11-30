@@ -21,6 +21,7 @@ from fastapi import (
     Form,
     Header,
     HTTPException,
+    Query,
     Request,
     UploadFile,
 )
@@ -602,6 +603,19 @@ def assinatura_valida(conteudo: bytes, extensao: str) -> bool:
 @app.get("/api/saude")
 def saude():
     return {"status": "ok"}
+
+
+@app.get("/api/auditoria")
+def consultar_auditoria(
+    limite: int = Query(100, ge=1, le=1000),
+    _perfis: set[str] = Depends(auditar_perfil),
+):
+    """B6: consulta da trilha, somente com o perfil auditar.
+
+    A leitura não gera evento próprio: a trilha registra operações sobre
+    documentos, não consultas à própria trilha.
+    """
+    return auditoria.consultar(limite)
 
 
 @app.post("/api/analisar", response_model=AnaliseResponse)

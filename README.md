@@ -166,6 +166,7 @@ O modo `live` **não** entra no gate do CI, que precisa continuar determinístic
 | `GET /api/saude` | verificação de vida (`{"status":"ok"}`) |
 | `POST /api/analisar` | upload multipart em `arquivo`; resposta `AnaliseResponse` (detecção) |
 | `POST /api/censurar` | upload multipart + `itens` + `perfil` + `niveis`; aplica a redação real e irreversível no servidor e devolve `X-Correlation-Id` |
+| `GET /api/auditoria?limite=100` | consulta da trilha somente com token do perfil `auditar`; devolve `eventos`, `integro`, `total` e `primeiro_seq` |
 
 Limites de `POST /api/censurar` (configuráveis por ambiente):
 - `MAX_ITENS_CENSURA` — máximo de itens por requisição (padrão: `500`).
@@ -186,6 +187,8 @@ Content-Type: application/pdf
 ```
 
 `/api/analisar` e `/api/saude` não recebem esse cabeçalho.
+
+A trilha consultável fica em memória, com sequência monotônica e cadeia SHA-256 (`seq`, `hash`, `hash_anterior`); `integro` indica se o segmento retido foi alterado. O teto é `AUDIT_MAX_EVENTOS` (padrão: `1000`) e `limite` vai de `1` a `1000` (padrão: `100`). A consulta **não** gera evento próprio. Isso é detecção de alteração, não imutabilidade: o histórico durável continua sendo o log coletado externamente, e storage WORM/SIEM depende de decisão de infraestrutura registrada no [`PLANO_DPO.md`](PLANO_DPO.md).
 
 ```json
 {

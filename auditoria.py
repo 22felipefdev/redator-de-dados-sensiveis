@@ -3,15 +3,18 @@ r"""Trilha de auditoria estruturada, sem conteúdo sensível.
 O evento registrado contém metadados operacionais (tempo, correlação,
 unidade, tipo/tamanho do arquivo, páginas, contagens por tipo, decisão e
 duração). Nunca recebe nome de arquivo, texto, valores detectados nem trecho
-devolvido por IA. A coleta é feita pelo pipeline de logs; retenção e
-imutabilidade ficam nas fases B4/B6.
+devolvido por IA. A coleta durável é feita pelo pipeline de logs; a consulta
+em memória usa cadeia de hash apenas para detectar alteração acidental.
 """
 from __future__ import annotations
 
+import hashlib
+import hmac
 import json
 import logging
 import os
 import re
+import threading
 from collections import Counter
 from datetime import datetime, timezone
 from uuid import uuid4
@@ -23,6 +26,16 @@ _TENANT_PADRAO = "padrao"
 # pontuação de dado (CPF, e-mail) ou formato inesperado vira "OUTRO".
 _SEGURO = re.compile(r"^[A-Za-zÀ-ÿ0-9_./-]{1,64}$")
 _MARCADOR_PAGINA = re.compile(r"\[Página (\d+)\]")
+
+# B6: segmento recente em memória, com cadeia SHA-256. Não é storage imutável:
+# quem executar código no processo consegue recalcular a cadeia. A durabilidade
+# e a imutabilidade reais continuam no coletor externo de logs.
+MAX_EVENTOS = max(1, int(os.getenv("AUDIT_MAX_EVENTOS", "1000")))
+_memoria: list[dict] = []
+_trava = threading.Lock()
+_sequencia = 0
+_ultimo_hash = "0" * 64
+_CAMPOS_CADEIA = frozenset({"seq", "hash", "hash_anterior"})
 
 
 def _seguro(valor, padrao: str = "OUTRO") -> str:
@@ -39,6 +52,34 @@ def tenant() -> str:
 def novo_id() -> str:
     """Identificador de correlação opaco, sem dado do documento."""
     return uuid4().hex
+
+
+def _corpo_para_hash(evento: dict) -> bytes:
+    """Serialização estável do evento, sem os campos da própria cadeia."""
+    corpo = {
+        chave: valor
+        for chave, valor in evento.items()
+        if chave not in _CAMPOS_CADEIA
+    }
+    return json.dumps(
+        corpo, ensure_ascii=False, sort_keys=True, separators=(",", ":")
+    ).encode("utf-8")
+
+
+def _hash_do_evento(evento: dict, anterior: str) -> str:
+    return hashlib.sha256(
+        anterior.encode("ascii") + _corpo_para_hash(evento)
+    ).hexdigest()
+
+
+def _encadear(evento: dict) -> None:
+    """Anexa sequência e hash encadeado ao evento antes de guardá-lo."""
+    global _sequencia, _ultimo_hash
+    _sequencia += 1
+    evento["seq"] = _sequencia
+    evento["hash_anterior"] = _ultimo_hash
+    evento["hash"] = _hash_do_evento(evento, _ultimo_hash)
+    _ultimo_hash = evento["hash"]
 
 
 def contar_paginas(texto: str, extensao: str) -> int:
@@ -133,5 +174,35 @@ def registrar_evento(
         "duracao_ms": round(max(0.0, float(duracao_ms or 0)), 1),
         "status": int(status),
     }
-    logger.info(json.dumps(evento, ensure_ascii=False, sort_keys=True))
-    return evento
+    with _trava:
+        _encadear(evento)
+        registrado = dict(evento)
+        _memoria.append(registrado)
+        if len(_memoria) > MAX_EVENTOS:
+            del _memoria[: len(_memoria) - MAX_EVENTOS]
+    logger.info(json.dumps(registrado, ensure_ascii=False, sort_keys=True))
+    return registrado
+
+
+def consultar(limite: int = 100) -> dict:
+    """Devolve o segmento retido da trilha e se a cadeia está íntegra."""
+    with _trava:
+        quantidade = max(1, min(int(limite or 100), len(_memoria)))
+        eventos = [dict(item) for item in _memoria[-quantidade:]]
+        anterior = eventos[0]["hash_anterior"] if eventos else _ultimo_hash
+        integro = True
+        for item in eventos:
+            if item.get("hash_anterior") != anterior:
+                integro = False
+                break
+            calculado = _hash_do_evento(item, anterior)
+            if not hmac.compare_digest(str(item.get("hash", "")), calculado):
+                integro = False
+                break
+            anterior = calculado
+        return {
+            "eventos": eventos,
+            "integro": integro,
+            "total": len(_memoria),
+            "primeiro_seq": eventos[0].get("seq", 0) if eventos else 0,
+        }

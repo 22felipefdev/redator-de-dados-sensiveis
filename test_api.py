@@ -22,6 +22,7 @@ from PIL import Image, ImageDraw, ImageFont
 import instructor
 
 import api
+import auditoria
 import censura
 import dominios
 import ia_contexto
@@ -570,6 +571,103 @@ class TesteRastreabilidadeDaSaida(unittest.TestCase):
         self.assertIsNone(
             cliente_sem_auth.get("/api/saude").headers.get("X-Correlation-Id")
         )
+
+
+class TesteTrilhaProtegida(unittest.TestCase):
+    """B6: cadeia de hash em memória e consulta restrita ao perfil auditar."""
+
+    def setUp(self):
+        for alvo, valor in (
+            ("_memoria", []),
+            ("_ultimo_hash", "0" * 64),
+            ("_sequencia", 0),
+        ):
+            substituto = patch.object(auditoria, alvo, valor, create=True)
+            substituto.start()
+            self.addCleanup(substituto.stop)
+
+    def _analisar(self):
+        with self.assertLogs("privacydocs.auditoria", level="INFO"):
+            return cliente.post(
+                "/api/analisar",
+                files={
+                    "arquivo": (
+                        "cpf-privado.txt",
+                        b"CPF 529.982.247-25",
+                        "text/plain",
+                    )
+                },
+            )
+
+    @staticmethod
+    def _cliente(token):
+        return TestClient(app, headers={"Authorization": f"Bearer {token}"})
+
+    @staticmethod
+    def _perfis():
+        return {
+            "AUTH_TOKEN_ANALISAR": "so-analisar",
+            "AUTH_TOKEN_CENSURAR": "so-censurar",
+            "AUTH_TOKEN_AUDITAR": "so-auditar",
+        }
+
+    def test_token_auditar_consulta_trilha(self):
+        self.assertEqual(self._analisar().status_code, 200)
+        with patch.dict(os.environ, self._perfis()):
+            resposta = self._cliente("so-auditar").get("/api/auditoria?limite=10")
+        self.assertEqual(resposta.status_code, 200)
+        dados = resposta.json()
+        for campo in ("eventos", "integro", "total"):
+            self.assertIn(campo, dados)
+        self.assertTrue(dados["integro"])
+        self.assertEqual(dados["total"], 1)
+        evento = dados["eventos"][0]
+        self.assertEqual(evento["seq"], 1)
+        self.assertEqual(evento["hash_anterior"], "0" * 64)
+        self.assertRegex(evento["hash"], r"^[0-9a-f]{64}$")
+
+    def test_token_analisar_nao_consulta_trilha(self):
+        with patch.dict(os.environ, self._perfis()):
+            resposta = self._cliente("so-analisar").get("/api/auditoria")
+        self.assertEqual(resposta.status_code, 403)
+
+    def test_sem_token_nao_consulta_trilha(self):
+        self.assertEqual(cliente_sem_auth.get("/api/auditoria").status_code, 401)
+
+    def test_cadeia_detecta_alteracao(self):
+        self._analisar()
+        self._analisar()
+        self.assertTrue(auditoria.consultar(10)["integro"])
+        auditoria._memoria[0]["decisao"] = "alterado"
+        self.assertFalse(auditoria.consultar(10)["integro"])
+
+    def test_resposta_nao_tem_pii_e_respeita_limite(self):
+        self._analisar()
+        self._analisar()
+        self._analisar()
+        dados = auditoria.consultar(2)
+        self.assertEqual(dados["total"], 3)
+        self.assertEqual(len(dados["eventos"]), 2)
+        serializado = json.dumps(dados, ensure_ascii=False)
+        self.assertNotIn("529.982.247-25", serializado)
+        self.assertNotIn("cpf-privado", serializado)
+
+    def test_consulta_nao_gera_evento(self):
+        self._analisar()
+        antes = auditoria.consultar(10)["total"]
+        with patch.dict(os.environ, self._perfis()):
+            resposta = self._cliente("so-auditar").get("/api/auditoria")
+        self.assertEqual(resposta.status_code, 200)
+        self.assertEqual(auditoria.consultar(10)["total"], antes)
+
+    def test_buffer_descarta_mais_antigo(self):
+        with patch.object(auditoria, "MAX_EVENTOS", 3):
+            for _ in range(5):
+                self._analisar()
+            dados = auditoria.consultar(10)
+        self.assertEqual(dados["total"], 3)
+        self.assertEqual([item["seq"] for item in dados["eventos"]], [3, 4, 5])
+        self.assertTrue(dados["integro"])
 
 
 class TesteExtracaoDeTexto(unittest.TestCase):
