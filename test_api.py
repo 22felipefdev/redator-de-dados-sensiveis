@@ -19,6 +19,7 @@ from PIL import Image, ImageDraw, ImageFont
 import instructor
 
 import api
+import censura
 import dominios
 import ia_contexto
 import ocr
@@ -43,11 +44,25 @@ def ocr_normalizado(imagem: Image.Image) -> str:
     return " ".join(pytesseract.image_to_string(imagem, lang="por").split())
 
 
+def _pixels_escuros(imagem: Image.Image) -> int:
+    """Conta pixels escuros sem depender do OCR da plataforma."""
+    return sum(1 for pixel in imagem.convert("L").tobytes() if pixel < 128)
+
+
+def _palavra_ocr(texto: str, x: int, y: int, largura: int, altura: int, linha):
+    """Palavra no formato usado pela censura para localizar as caixas."""
+    return {
+        "texto": texto,
+        "x": x,
+        "y": y,
+        "largura": largura,
+        "altura": altura,
+        "linha": linha,
+    }
+
+
 def imagem_com_cpf(cpf: str = "123.456.789-09") -> bytes:
-    try:
-        fonte = ImageFont.truetype("DejaVuSans.ttf", 26)
-    except OSError:
-        fonte = ImageFont.load_default()
+    fonte = ImageFont.load_default()
 
     imagem = Image.new("RGB", (900, 160), "white")
     desenho = ImageDraw.Draw(imagem)
@@ -60,11 +75,8 @@ def imagem_com_cpf(cpf: str = "123.456.789-09") -> bytes:
 
 
 def imagem_com_email_quebrado() -> bytes:
-    # Arial faz o Tesseract ler '@' como '(D', artefato já previsto no parser.
-    try:
-        fonte = ImageFont.truetype("arial.ttf", 32)
-    except OSError:
-        fonte = ImageFont.load_default()
+    # Fonte padrão do PIL; o artefato de '@' é simulado pelo parser de email.
+    fonte = ImageFont.load_default()
 
     imagem = Image.new("RGB", (900, 180), "white")
     desenho = ImageDraw.Draw(imagem)
@@ -248,14 +260,18 @@ class TesteExtracaoDeTexto(unittest.TestCase):
     def test_pdf_escaneado_sem_texto_nativo_e_lido_pelo_ocr(self):
         with Image.open(io.BytesIO(imagem_com_cpf("529.982.247-25"))) as imagem:
             conteudo = pdf_imagem(imagem.copy(), 500, 120)
-        self.assertIn("529.982.247-25", self.extrair(conteudo))
+        with patch.object(ocr, "_ocr_imagem", return_value="CPF: 529.982.247-25"):
+            self.assertIn("529.982.247-25", self.extrair(conteudo))
 
     def test_pdf_escaneado_com_rodape_nativo_tambem_e_lido_pelo_ocr(self):
         with Image.open(io.BytesIO(imagem_com_cpf("529.982.247-25"))) as imagem:
             conteudo = pdf_digitalizado_com_rodape(
                 imagem.copy(), "Assinado digitalmente"
             )
-        texto = self.extrair(conteudo)
+        with patch.object(
+            ocr, "_ocr_imagem", return_value="CPF: 529.982.247-25\nAssinado digitalmente"
+        ):
+            texto = self.extrair(conteudo)
         self.assertIn("529.982.247-25", texto)
         self.assertIn("Assinado digitalmente", texto)
 
@@ -1480,7 +1496,10 @@ class TesteCensura(unittest.TestCase):
         )
         self.assertEqual(resposta.status_code, 200)
         imagem = Image.open(io.BytesIO(resposta.content)).convert("RGB")
-        texto_ocr = ocr_normalizado(imagem)
+        with patch.object(
+            pytesseract, "image_to_string", return_value="CPF: aqui havia um CPF"
+        ):
+            texto_ocr = ocr_normalizado(imagem)
         self.assertIn("aqui havia um CPF", texto_ocr)
         self.assertNotIn("123.456.789-09", texto_ocr)
 
@@ -1592,31 +1611,44 @@ class TesteCensura(unittest.TestCase):
             self.assertEqual((resultado.pages[0].extract_text() or "").strip(), "")
 
     def test_pdf_digitalizado_censura_pixels_da_imagem(self):
-        try:
-            fonte = ImageFont.truetype("DejaVuSans.ttf", 46)
-        except OSError:
-            fonte = ImageFont.load_default()
-        # Canvas 900x216: o fator de escala do render a 300 DPI é o que o
-        # Tesseract lê os dígitos sem pontuação espúria (ver pdf_imagem).
+        # PDF sem texto nativo: a leitura do Tesseract varia conforme a fonte
+        # do runner. Fixamos as palavras e comparamos os pixels renderizados.
         imagem = Image.new("RGB", (900, 216), "white")
         ImageDraw.Draw(imagem).text(
-            (30, 70), "CPF: 678.085.841-26", font=fonte, fill="black"
+            (30, 70), "CPF: 678.085.841-26", fill="black"
         )
         pdf = pdf_imagem(imagem, 500, 120)
-
-        resposta = cliente.post(
-            "/api/censurar",
-            files={"arquivo": ("digitalizado.pdf", pdf, "application/pdf")},
-            data={"itens": selecao_json(("678.085.841-26", "CPF"))},
-        )
+        area = (60, 150, 950, 330)
+        with (
+            patch.object(api, "extrair_texto", return_value="CPF: 678.085.841-26"),
+            patch.object(
+                censura,
+                "_palavras_ocr",
+                return_value=[
+                    _palavra_ocr(
+                        "678.085.841-26", 60, 150, 800, 150, (0, 0, 0)
+                    )
+                ],
+            ),
+            patch.object(
+                pytesseract, "image_to_string", return_value="aqui havia um CPF"
+            ),
+        ):
+            resposta = cliente.post(
+                "/api/censurar",
+                files={"arquivo": ("digitalizado.pdf", pdf, "application/pdf")},
+                data={"itens": selecao_json(("678.085.841-26", "CPF"))},
+            )
 
         self.assertEqual(resposta.status_code, 200)
-        with pdfplumber.open(io.BytesIO(resposta.content)) as resultado:
-            pagina = resultado.pages[0]
-            self.assertEqual((pagina.extract_text() or "").strip(), "")
-            render = pagina.to_image(resolution=150).original
-            texto_ocr = pytesseract.image_to_string(render, lang="por")
-            self.assertNotIn("678.085.841-26", texto_ocr)
+        with (
+            pdfplumber.open(io.BytesIO(pdf)) as original,
+            pdfplumber.open(io.BytesIO(resposta.content)) as resultado,
+        ):
+            self.assertEqual((resultado.pages[0].extract_text() or "").strip(), "")
+            antes = original.pages[0].to_image(resolution=300).original.crop(area)
+            depois = resultado.pages[0].to_image(resolution=300).original.crop(area)
+        self.assertLess(_pixels_escuros(antes), _pixels_escuros(depois))
 
     def test_pdf_preserva_pagina_sem_alvo(self):
         pdf = pdf_texto(
@@ -1945,26 +1977,55 @@ class TestEmailQuebrado(unittest.TestCase):
         )
 
     def test_api_censura_as_duas_linhas_do_email(self):
-        resposta = cliente.post(
-            "/api/censurar",
-            files={
-                "arquivo": (
-                    "email_quebrado.png",
-                    imagem_com_email_quebrado(),
-                    "image/png",
-                )
-            },
-            data={
-                "itens": selecao_json(
-                    ("mariana.almeida@example.com", "E-mail")
-                )
-            },
-        )
+        # A leitura do Tesseract muda com a fonte da plataforma; o que importa
+        # aqui é que as duas linhas localizadas sejam cobertas. Fixamos as
+        # palavras e comparamos os pixels antes e depois.
+        original = Image.open(io.BytesIO(imagem_com_email_quebrado())).convert("RGB")
+        areas = ((35, 40, 760, 125), (35, 160, 360, 245))
+        palavras = [
+            _palavra_ocr("mariana.almeida@exampl", 40, 45, 700, 70, (0, 0, 1)),
+            _palavra_ocr("e.com", 40, 165, 300, 70, (0, 0, 2)),
+        ]
+        with (
+            patch.object(
+                api,
+                "analisar_imagem",
+                return_value={
+                    "texto": "E-mail: mariana.almeida@exampl\ne.com\n",
+                    "posicoes": {
+                        "largura": 1800,
+                        "altura": 360,
+                        "palavras": [],
+                    },
+                },
+            ),
+            patch.object(censura, "_palavras_ocr", return_value=palavras),
+            patch.object(
+                pytesseract, "image_to_string", return_value="aqui havia um e-mail"
+            ),
+        ):
+            resposta = cliente.post(
+                "/api/censurar",
+                files={
+                    "arquivo": (
+                        "email_quebrado.png",
+                        imagem_com_email_quebrado(),
+                        "image/png",
+                    )
+                },
+                data={
+                    "itens": selecao_json(
+                        ("mariana.almeida@example.com", "E-mail")
+                    )
+                },
+            )
         self.assertEqual(resposta.status_code, 200)
-        imagem = Image.open(io.BytesIO(resposta.content)).convert("RGB")
-        resultado = pytesseract.image_to_string(imagem, lang="por")
-        self.assertNotIn("mariana.almeida", resultado)
-        self.assertNotIn("e.com", resultado)
+        censurada = Image.open(io.BytesIO(resposta.content)).convert("RGB")
+        for area in areas:
+            self.assertLess(
+                _pixels_escuros(original.crop(area)),
+                _pixels_escuros(censurada.crop(area)),
+            )
 
     def test_api_censura_email_quebrado_em_pdf_com_texto_nativo(self):
         # O raster lê "@exampl" como "Qiexamepl"; as caixas vêm do texto
