@@ -14,11 +14,21 @@ from contextlib import contextmanager
 from pathlib import Path
 from urllib.parse import quote, unquote
 
-from fastapi import Depends, FastAPI, File, Form, Header, HTTPException, UploadFile
+from fastapi import (
+    Depends,
+    FastAPI,
+    File,
+    Form,
+    Header,
+    HTTPException,
+    Request,
+    UploadFile,
+)
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse, StreamingResponse
 from pydantic import BaseModel, Field
 
+import auditoria
 from conhecimento_lgpd import referencias
 from censura import (
     CensuraNaoVerificadaError,
@@ -143,6 +153,61 @@ app.add_middleware(
     allow_methods=["POST", "GET"],
     allow_headers=["*"],
 )
+
+# B3: o middleware é o último adicionado e, portanto, o mais externo. Ele vê
+# também as respostas de erro geradas antes do endpoint (auth, limite, validação).
+ROTAS_AUDITADAS = {"/api/analisar": "analisar", "/api/censurar": "censurar"}
+
+
+def _dados_auditoria(request: Request) -> dict | None:
+    return getattr(request.state, "auditoria", None)
+
+
+@app.middleware("http")
+async def auditoria_da_requisicao(request: Request, call_next):
+    operacao = ROTAS_AUDITADAS.get(request.url.path)
+    if operacao is None:
+        return await call_next(request)
+
+    inicio = time.perf_counter()
+    id_correlacao = auditoria.novo_id()
+    dados = {
+        "operacao": operacao,
+        "id_correlacao": id_correlacao,
+        "extensao": "",
+        "tamanho": 0,
+        "paginas": 0,
+        "tipos_confirmados": {},
+        "tipos_revisar": {},
+        "decisao": "concluido",
+    }
+    request.state.auditoria = dados
+    anunciado = request.headers.get("content-length")
+    if anunciado and anunciado.isdigit():
+        dados["tamanho"] = int(anunciado)
+
+    def registrar(status: int, decisao: str | None = None) -> None:
+        auditoria.registrar_evento(
+            operacao=operacao,
+            id_correlacao=id_correlacao,
+            extensao=dados["extensao"],
+            tamanho=dados["tamanho"],
+            paginas=dados["paginas"],
+            tipos_confirmados=dados["tipos_confirmados"],
+            tipos_revisar=dados["tipos_revisar"],
+            decisao=decisao or dados["decisao"],
+            duracao_ms=(time.perf_counter() - inicio) * 1000,
+            status=status,
+        )
+
+    try:
+        resposta = await call_next(request)
+    except Exception:
+        registrar(500, "erro")
+        raise
+    registrar(resposta.status_code, "negado" if resposta.status_code >= 400 else None)
+    return resposta
+
 
 EXTENSOES_ACEITAS = EXTENSOES_TEXTO | EXTENSOES_IMAGEM | {".pdf"}
 TAMANHO_MAXIMO = 20 * 1024 * 1024  # 20 MiB
@@ -507,6 +572,7 @@ def saude():
 @app.post("/api/analisar", response_model=AnaliseResponse)
 @_com_prazo
 def analisar(
+    request: Request,
     arquivo: UploadFile = File(...),
     _perfis: set[str] = Depends(analisar_perfil),
 ):
@@ -514,6 +580,9 @@ def analisar(
     # nome é só o basename: nunca usamos o caminho enviado pelo cliente.
     nome = Path(arquivo.filename or "").name
     extensao = Path(nome).suffix.lower()
+    dados_auditoria = _dados_auditoria(request)
+    if dados_auditoria is not None:
+        dados_auditoria["extensao"] = extensao
 
     if extensao not in EXTENSOES_ACEITAS:
         raise HTTPException(400, MENSAGEM_INVALIDO)
@@ -524,6 +593,8 @@ def analisar(
 
     # Lê no máximo o limite + 1 byte: nunca carrega um arquivo gigante na memória.
     conteudo = arquivo.file.read(TAMANHO_MAXIMO + 1)
+    if dados_auditoria is not None:
+        dados_auditoria["tamanho"] = len(conteudo)
     if len(conteudo) > TAMANHO_MAXIMO:
         raise HTTPException(413, "Arquivo maior que o limite de 20 MB.")
     if not conteudo or not assinatura_valida(conteudo, extensao):
@@ -626,6 +697,11 @@ def analisar(
             (time.perf_counter() - inicio_ia) * 1000,
         )
 
+    if dados_auditoria is not None:
+        dados_auditoria["paginas"] = auditoria.contar_paginas(texto, extensao)
+        dados_auditoria["tipos_confirmados"] = auditoria.contar_tipos(itens)
+        dados_auditoria["tipos_revisar"] = auditoria.contar_tipos(itens_revisar)
+
     return {
         "arquivo": nome,
         "posicoes": posicoes,
@@ -710,6 +786,7 @@ def _itens_para_perfil(
 @app.post("/api/censurar")
 @_com_prazo
 def censurar(
+    request: Request,
     arquivo: UploadFile = File(...),
     itens: str | None = Form(None),
     perfil: str | None = Form(None),
@@ -724,6 +801,9 @@ def censurar(
     """
     nome = Path(arquivo.filename or "").name
     extensao = Path(nome).suffix.lower()
+    dados_auditoria = _dados_auditoria(request)
+    if dados_auditoria is not None:
+        dados_auditoria["extensao"] = extensao
     if extensao not in EXTENSOES_IMAGEM | {".pdf"}:
         raise HTTPException(400, MENSAGEM_INVALIDO)
 
@@ -746,6 +826,8 @@ def censurar(
         raise HTTPException(413, "Arquivo maior que o limite de 20 MB.")
 
     conteudo = arquivo.file.read(TAMANHO_MAXIMO + 1)
+    if dados_auditoria is not None:
+        dados_auditoria["tamanho"] = len(conteudo)
     if len(conteudo) > TAMANHO_MAXIMO:
         raise HTTPException(413, "Arquivo maior que o limite de 20 MB.")
     if not conteudo or not assinatura_valida(conteudo, extensao):
@@ -763,6 +845,10 @@ def censurar(
             except Exception:
                 raise HTTPException(400, MENSAGEM_INVALIDO) from None
             tipo_mime = "application/pdf"
+        if dados_auditoria is not None:
+            if extensao == ".pdf":
+                dados_auditoria["paginas"] = auditoria.contar_paginas_pdf(conteudo)
+            dados_auditoria["decisao"] = "mantido"
         return StreamingResponse(
             iter([saida]),
             media_type=tipo_mime,
@@ -810,6 +896,11 @@ def censurar(
         raise HTTPException(500, "Não foi possível censurar o arquivo.") from None
     finally:
         _limite_ocr.release()
+
+    if dados_auditoria is not None:
+        dados_auditoria["paginas"] = auditoria.contar_paginas(texto, extensao)
+        dados_auditoria["tipos_confirmados"] = auditoria.contar_tipos(selecionados)
+        dados_auditoria["decisao"] = "censurado"
 
     return StreamingResponse(
         iter([censurado]),

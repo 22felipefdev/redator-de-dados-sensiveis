@@ -401,6 +401,113 @@ class TesteAutorizacaoPorPerfil(unittest.TestCase):
             )
 
 
+class TesteAuditoriaSemConteudo(unittest.TestCase):
+    """B3: a trilha registra metadados, nunca o dado detectado ou o nome do arquivo."""
+
+    @staticmethod
+    def _evento(capturado):
+        return json.loads(
+            capturado.output[-1].partition("privacydocs.auditoria:")[2]
+        )
+
+    def test_analisar_registra_evento_sem_conteudo_sensivel(self):
+        with self.assertLogs("privacydocs.auditoria", level="INFO") as capturado:
+            resposta = cliente.post(
+                "/api/analisar",
+                files={
+                    "arquivo": (
+                        "cpf-do-cliente.txt",
+                        b"CPF 529.982.247-25",
+                        "text/plain",
+                    )
+                },
+            )
+        self.assertEqual(resposta.status_code, 200)
+        evento = self._evento(capturado)
+        for campo in (
+            "timestamp",
+            "id_correlacao",
+            "tenant",
+            "operacao",
+            "extensao",
+            "tamanho_bytes",
+            "paginas",
+            "tipos_confirmados",
+            "tipos_revisar",
+            "decisao",
+            "duracao_ms",
+            "status",
+        ):
+            with self.subTest(campo=campo):
+                self.assertIn(campo, evento)
+        self.assertEqual(evento["operacao"], "analisar")
+        self.assertEqual(evento["extensao"], ".txt")
+        self.assertEqual(evento["status"], 200)
+        self.assertGreater(evento["tamanho_bytes"], 0)
+        self.assertGreaterEqual(evento["paginas"], 1)
+        self.assertIn("CPF", evento["tipos_confirmados"])
+        serializado = json.dumps(evento, ensure_ascii=False)
+        self.assertNotIn("529.982.247-25", serializado)
+        self.assertNotIn("cpf-do-cliente", serializado)
+
+    def test_censurar_registra_evento_sem_valores(self):
+        with self.assertLogs("privacydocs.auditoria", level="INFO") as capturado:
+            resposta = cliente.post(
+                "/api/censurar",
+                files={
+                    "arquivo": (
+                        "imagem-do-cliente.png",
+                        imagem_com_cpf(),
+                        "image/png",
+                    )
+                },
+                data={"itens": selecao_json(("123.456.789-09", "CPF"))},
+            )
+        self.assertEqual(resposta.status_code, 200)
+        evento = self._evento(capturado)
+        self.assertEqual(evento["operacao"], "censurar")
+        self.assertEqual(evento["decisao"], "censurado")
+        self.assertIn("CPF", evento["tipos_confirmados"])
+        serializado = json.dumps(evento, ensure_ascii=False)
+        self.assertNotIn("123.456.789-09", serializado)
+        self.assertNotIn("imagem-do-cliente", serializado)
+
+    def test_negativa_de_autenticacao_tambem_audita(self):
+        with self.assertLogs("privacydocs.auditoria", level="INFO") as capturado:
+            resposta = cliente_sem_auth.post(
+                "/api/analisar",
+                files={
+                    "arquivo": (
+                        "segredo.txt",
+                        b"CPF 529.982.247-25",
+                        "text/plain",
+                    )
+                },
+            )
+        self.assertEqual(resposta.status_code, 401)
+        evento = self._evento(capturado)
+        self.assertEqual(evento["status"], 401)
+        self.assertEqual(evento["decisao"], "negado")
+        serializado = json.dumps(evento, ensure_ascii=False)
+        self.assertNotIn("529.982.247-25", serializado)
+        self.assertNotIn("segredo", serializado)
+
+    def test_tipo_desconhecido_nao_vaza_para_o_evento(self):
+        from auditoria import contar_tipos
+
+        self.assertEqual(
+            contar_tipos([{"tipo": "João Silva 529.982.247-25"}]), {"OUTRO": 1}
+        )
+
+    def test_contagem_de_paginas_usa_marcadores_do_ocr(self):
+        from auditoria import contar_paginas
+
+        self.assertEqual(
+            contar_paginas("[Página 1]\na\n[Página 3]\nb", ".pdf"), 2
+        )
+        self.assertEqual(contar_paginas("texto", ".txt"), 1)
+
+
 class TesteExtracaoDeTexto(unittest.TestCase):
     @classmethod
     def setUpClass(cls):

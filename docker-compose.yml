@@ -32,6 +32,7 @@ services:
     # Hot reload do Python sem trazer .venv, corpus nem imagens para o container.
     volumes:
       - ./api.py:/app/api.py:ro
+      - ./auditoria.py:/app/auditoria.py:ro
       - ./censura.py:/app/censura.py:ro
       - ./conhecimento_lgpd.py:/app/conhecimento_lgpd.py:ro
       - ./knowledge:/app/knowledge:ro
