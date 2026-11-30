@@ -10,6 +10,7 @@ import pytesseract
 from PIL import Image, ImageOps
 
 from ocr import _preparar_imagem
+from prazo import chamar_tesseract, verificar as verificar_prazo
 
 BORDA = 12
 LADO_MINIMO = 1800
@@ -108,12 +109,14 @@ def analisar_imagem(caminho):
 
     candidatos = []
     for psm in (3, 11):
-        dados = pytesseract.image_to_data(
+        verificar_prazo()
+        dados = chamar_tesseract(
+            pytesseract.image_to_data,
             preparada,
             lang=IDIOMA,
             config=f"--oem 3 --psm {psm}",
             output_type=pytesseract.Output.DICT,
-            timeout=TIMEOUT,
+            limite=TIMEOUT,
         )
         confiancas = [
             float(valor)

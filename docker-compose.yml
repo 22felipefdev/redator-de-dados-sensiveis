@@ -37,6 +37,7 @@ services:
       - ./ocr.py:/app/ocr.py:ro
       - ./ocr_posicoes.py:/app/ocr_posicoes.py:ro
       - ./perfis.py:/app/perfis.py:ro
+      - ./prazo.py:/app/prazo.py:ro
       - ./presidio_detector.py:/app/presidio_detector.py:ro
       - ./regex_parser.py:/app/regex_parser.py:ro
       - ./test_api.py:/app/test_api.py:ro

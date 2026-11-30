@@ -8,11 +8,12 @@ import pytesseract
 from PIL import Image, ImageDraw, ImageFont, ImageOps
 
 from detector import identificar_dados_sensiveis
+from ocr import RESOLUCAO_DPI, verificar_tamanho_pagina
+from prazo import chamar_tesseract, verificar as verificar_prazo
 from presidio_detector import analisar_texto
 from regex_parser import QUEBRA_LINHA, extrair_evidencias
 
 
-RESOLUCAO_DPI = 300
 # Margem do retângulo preto (~2 pt), equivalente à anterior de 4 px a 144 DPI.
 MARGEM_PX = round(2 * RESOLUCAO_DPI / 72)
 # "mascarar" mantém visível só o fim da última palavra do dado.
@@ -110,7 +111,8 @@ def _alvos_selecionados(
 
 
 def _palavras_ocr(imagem: Image.Image) -> list[dict]:
-    dados = pytesseract.image_to_data(
+    dados = chamar_tesseract(
+        pytesseract.image_to_data,
         imagem,
         lang="por",
         config="--oem 3 --psm 11",
@@ -192,7 +194,8 @@ def _sobrou(texto_final: str, alvos: list[set[str]], literais: set[str]) -> bool
 def _verificar_raster(
     imagem: Image.Image, alvos: list[set[str]], literais: set[str]
 ) -> None:
-    texto = pytesseract.image_to_string(
+    texto = chamar_tesseract(
+        pytesseract.image_to_string,
         imagem,
         lang="por",
         config="--oem 3 --psm 11",
@@ -577,6 +580,8 @@ def censurar_pdf(conteudo: bytes, texto: str, itens: list[dict]) -> bytes:
         textos_verificacao = []
 
         for indice, pagina in enumerate(origem_pdf.pages):
+            verificar_prazo()
+            verificar_tamanho_pagina(pagina, indice + 1)
             imagem = (
                 pagina.to_image(resolution=RESOLUCAO_DPI).original.convert("RGB")
             )
@@ -614,7 +619,8 @@ def censurar_pdf(conteudo: bytes, texto: str, itens: list[dict]) -> bytes:
                     )
                 texto_pagina = pagina.extract_text() or ""
                 if pagina.images:
-                    texto_pagina += "\n" + pytesseract.image_to_string(
+                    texto_pagina += "\n" + chamar_tesseract(
+                        pytesseract.image_to_string,
                         imagem,
                         lang="por",
                         config="--oem 3 --psm 11",
@@ -629,7 +635,8 @@ def censurar_pdf(conteudo: bytes, texto: str, itens: list[dict]) -> bytes:
                     desenho, caixas, modos[numero], MARGEM_PX, tipos[numero]
                 )
             textos_verificacao.append(
-                pytesseract.image_to_string(
+                chamar_tesseract(
+                    pytesseract.image_to_string,
                     imagem,
                     lang="por",
                     config="--oem 3 --psm 11",

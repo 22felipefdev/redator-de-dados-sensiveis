@@ -589,6 +589,34 @@ class TesteOcrLimites(unittest.TestCase):
                 ocr.extrair_texto("qualquer.pdf")
         self.assertIn(str(ocr.MAX_PIXELS_PAGINA), str(contexto.exception))
 
+    def test_teto_de_pixels_conta_o_raster_a_300_dpi(self):
+        # 3464x3464 pt são 12 Mpt² (passam no teto antigo), mas viram
+        # ~208 Mpx a 300 DPI. A página precisa ser rejeitada antes do raster.
+        from unittest.mock import MagicMock
+
+        pagina_falsa = MagicMock()
+        pagina_falsa.width = 3464
+        pagina_falsa.height = 3464
+        pagina_falsa.extract_text.return_value = None
+        pagina_falsa.images = []
+        pagina_falsa.to_image.return_value.original = Image.new(
+            "RGB", (100, 100), "white"
+        )
+
+        pdf_falso = MagicMock()
+        pdf_falso.__enter__.return_value = pdf_falso
+        pdf_falso.pages = [pagina_falsa]
+        pdf_falso.__len__.return_value = 1
+
+        with (
+            patch.object(pdfplumber, "open", return_value=pdf_falso),
+            patch.object(ocr, "_ocr_imagem", return_value=""),
+        ):
+            with self.assertRaises(ValueError) as contexto:
+                ocr.extrair_texto("qualquer.pdf")
+        self.assertIn(str(ocr.MAX_PIXELS_PAGINA), str(contexto.exception))
+        pagina_falsa.to_image.assert_not_called()
+
     def _itens_manter(self, quantidade: int) -> str:
         # Perfil interno com todos os níveis em "manter": chega ao caminho
         # "sem itens selecionados" sem precisar censurar de fato.
@@ -638,6 +666,88 @@ class TesteOcrLimites(unittest.TestCase):
         )
         self.assertEqual(resposta.status_code, 200)
         self.assertEqual(resposta.headers["content-type"], "image/png")
+
+
+class TestePrazoTotalDoOcr(unittest.TestCase):
+    """Nenhuma chamada ao Tesseract pode ficar sem timeout nem sem prazo total."""
+
+    def test_palavras_ocr_da_censura_recebe_timeout(self):
+        chamadas = []
+
+        def capturar(*args, **kwargs):
+            chamadas.append(kwargs)
+            return {
+                "text": [], "conf": [], "left": [], "top": [],
+                "width": [], "height": [], "block_num": [], "par_num": [],
+                "line_num": [], "word_num": [],
+            }
+
+        with patch.object(pytesseract, "image_to_data", side_effect=capturar):
+            censura._palavras_ocr(Image.new("RGB", (100, 50), "white"))
+        self.assertTrue(chamadas)
+        self.assertIn("timeout", chamadas[0])
+
+    def test_verificacao_raster_da_censura_recebe_timeout(self):
+        chamadas = []
+
+        def capturar(*args, **kwargs):
+            chamadas.append(kwargs)
+            return "sem dados aqui"
+
+        with patch.object(pytesseract, "image_to_string", side_effect=capturar):
+            censura._verificar_raster(
+                Image.new("RGB", (100, 50), "white"), [], set()
+            )
+        self.assertTrue(chamadas)
+        self.assertIn("timeout", chamadas[0])
+
+    def test_prazo_total_se_esgota_e_falha_fechado(self):
+        import prazo
+
+        with patch.object(prazo, "TEMPO_TOTAL", 0.05):
+            prazo.iniciar()
+            try:
+                time.sleep(0.08)
+                with self.assertRaises(prazo.LimiteDeTempoError):
+                    prazo.verificar()
+            finally:
+                prazo.finalizar()
+
+    def _dados_lentos(self, *argumentos, **palavras_chave):
+        time.sleep(0.12)
+        return {
+            "text": [], "conf": [], "left": [], "top": [],
+            "width": [], "height": [], "block_num": [], "par_num": [],
+            "line_num": [], "word_num": [],
+        }
+
+    def test_analise_devolve_408_quando_o_prazo_se_esgota(self):
+        import prazo
+
+        with (
+            patch.object(prazo, "TEMPO_TOTAL", 0.05),
+            patch.object(pytesseract, "image_to_data", side_effect=self._dados_lentos),
+        ):
+            resposta = cliente.post(
+                "/api/analisar",
+                files={"arquivo": ("lento.png", imagem_com_cpf(), "image/png")},
+            )
+        self.assertEqual(resposta.status_code, 408)
+        self.assertIn("prazo", resposta.json()["detail"].lower())
+
+    def test_censura_devolve_408_quando_o_prazo_se_esgota(self):
+        import prazo
+
+        with (
+            patch.object(prazo, "TEMPO_TOTAL", 0.05),
+            patch.object(pytesseract, "image_to_data", side_effect=self._dados_lentos),
+        ):
+            resposta = cliente.post(
+                "/api/censurar",
+                files={"arquivo": ("lento.png", imagem_com_cpf(), "image/png")},
+                data={"itens": selecao_json(("123.456.789-09", "CPF"))},
+            )
+        self.assertEqual(resposta.status_code, 408)
 
 
 class TesteDecodificacaoDeTexto(unittest.TestCase):

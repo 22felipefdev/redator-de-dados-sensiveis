@@ -1,4 +1,5 @@
 """API HTTP do scanner. O OCR/Presidio continuam exatamente os mesmos."""
+import functools
 import hashlib
 import json
 import logging
@@ -33,6 +34,7 @@ from ocr import (
 )
 from perfis import PERFIS, publicos, validar_niveis
 from ocr_posicoes import analisar_imagem
+import prazo
 from presidio_detector import analisar_texto
 from regex_parser import (
     PADRAO_CNPJ,
@@ -160,6 +162,22 @@ TIPOS_MIME = {
 OCR_CONCORRENCIA = max(1, int(os.getenv("OCR_CONCORRENCIA", "2")))
 FILA_ESPERA = max(0.0, float(os.getenv("FILA_ESPERA", "5")))
 _limite_ocr = threading.BoundedSemaphore(OCR_CONCORRENCIA)
+
+
+def _com_prazo(funcao):
+    """Inicia o prazo total e devolve 408 antes do abort do navegador (90 s)."""
+    @functools.wraps(funcao)
+    def embrulho(*args, **kwargs):
+        prazo.iniciar()
+        try:
+            return funcao(*args, **kwargs)
+        except prazo.LimiteDeTempoError as erro:
+            raise HTTPException(408, str(erro)) from None
+        finally:
+            prazo.finalizar()
+
+    return embrulho
+
 
 # A IA é opt-in: sem isso o gate e os testes dependeriam de rede e de modelo.
 IA_CONTEXTO = os.getenv("IA_CONTEXTO", "0").strip().lower() in {
@@ -401,6 +419,7 @@ def saude():
 
 
 @app.post("/api/analisar", response_model=AnaliseResponse)
+@_com_prazo
 def analisar(arquivo: UploadFile = File(...)):
     """Recebe o arquivo e devolve os itens confirmados por regex + Presidio."""
     # nome é só o basename: nunca usamos o caminho enviado pelo cliente.
@@ -451,6 +470,8 @@ def analisar(arquivo: UploadFile = File(...)):
                             "texto": extrair_texto(caminho),
                             "posicoes": None,
                         }
+        except prazo.LimiteDeTempoError:
+            raise
         except Exception:
             # Detalhes ficam no servidor; o cliente não recebe caminhos nem versões.
             logger.exception("Falha ao extrair texto de extensão %s", extensao)
@@ -458,6 +479,7 @@ def analisar(arquivo: UploadFile = File(...)):
         finally:
             _limite_ocr.release()
 
+    prazo.verificar()
     texto = leitura["texto"]
     posicoes = leitura["posicoes"]
     logger.info(
@@ -586,6 +608,7 @@ def _itens_para_perfil(
 
 
 @app.post("/api/censurar")
+@_com_prazo
 def censurar(
     arquivo: UploadFile = File(...),
     itens: str | None = Form(None),
@@ -666,10 +689,13 @@ def censurar(
                 extensao_saida = ".png"
             else:
                 texto = extrair_texto(caminho)
+                prazo.verificar()
                 censurado = censurar_pdf(conteudo, texto, selecionados)
                 tipo_mime = "application/pdf"
                 sufixo = perfil or "censurado"
                 extensao_saida = ".pdf"
+    except prazo.LimiteDeTempoError:
+        raise
     except CensuraNaoVerificadaError:
         raise HTTPException(
             422,

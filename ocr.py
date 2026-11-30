@@ -2,15 +2,39 @@
 import os
 from pathlib import Path
 
+from prazo import (
+    TESSERACT_TIMEOUT,
+    chamar_tesseract,
+    verificar as verificar_prazo,
+)
+
+# Resolução usada para rasterizar PDFs e medir o teto de pixels.
+RESOLUCAO_DPI = 300
 # Teto de páginas rasterizadas por PDF (evita OCR em documentos gigantes).
 MAX_PAGINAS_OCR = max(1, int(os.getenv("MAX_PAGINAS_OCR", "50")))
-# Teto de pixels por página em PDF (evita OCR em páginas de alta resolução
-# que explodem o tempo e a memória do Tesseract).
+# Teto de pixels RASTERIZADOS por página, não de pontos: uma página de
+# 3464x3464 pt passaria no teto antigo e viraria ~208 Mpx a 300 DPI.
 MAX_PIXELS_PAGINA = max(
     1, int(os.getenv("MAX_PIXELS_PAGINA", str(3000 * 4000)))
 )
-# Prazo duro (segundos) para cada chamada ao Tesseract.
-TESSERACT_TIMEOUT = max(1, int(os.getenv("TESSERACT_TIMEOUT", "30")))
+
+
+def pixels_rasterizados(pagina) -> int:
+    """Pixels que `to_image(resolution=RESOLUCAO_DPI)` vai produzir."""
+    largura = float(pagina.width or 0)
+    altura = float(pagina.height or 0)
+    fator = RESOLUCAO_DPI / 72
+    return int(largura * altura * fator * fator)
+
+
+def verificar_tamanho_pagina(pagina, numero: int) -> None:
+    """Rejeita a página antes de rasterizar, quando ela estoura o teto."""
+    pixels = pixels_rasterizados(pagina)
+    if pixels > MAX_PIXELS_PAGINA:
+        raise ValueError(
+            f"Página {numero} tem {pixels} pixels rasterizados; "
+            f"o máximo é {MAX_PIXELS_PAGINA}."
+        )
 
 
 def _preparar_imagem(imagem):
@@ -81,19 +105,13 @@ def _ocr_imagem(imagem, idioma="por"):
     if executavel:
         pytesseract.pytesseract.tesseract_cmd = executavel
 
-    # O parâmetro `timeout` pode não existir em versões mais antigas do
-    # pytesseract. Tenta com o prazo primeiro; se o ambiente não suportar,
-    # roda sem ele (o worker ainda está protegido pelo TEMPO_TOTAL da API).
-    def _chamar_funcao(funcao, *args, **kwargs):
-        try:
-            return funcao(*args, **kwargs, timeout=TESSERACT_TIMEOUT)
-        except TypeError:
-            return funcao(*args, **kwargs)
-
+    # Cada chamada tem timeout e respeita o prazo total da requisição
+    # (TEMPO_TOTAL_OCR), compartilhado por prazo.chamar_tesseract.
     try:
         candidatos = []
         for psm in (3, 11):
-            dados = _chamar_funcao(
+            verificar_prazo()
+            dados = chamar_tesseract(
                 pytesseract.image_to_data,
                 imagem,
                 lang=idioma,
@@ -178,19 +196,16 @@ def extrair_texto(caminho, idioma="por"):
                     f"PDF tem {total_paginas} páginas; o máximo é {MAX_PAGINAS_OCR}."
                 )
             for numero, pagina in enumerate(pdf.pages, start=1):
-                largura = float(pagina.width or 0)
-                altura = float(pagina.height or 0)
-                if largura * altura > MAX_PIXELS_PAGINA:
-                    raise ValueError(
-                        f"Página {numero} tem {int(largura * altura)} pixels; "
-                        f"o máximo é {MAX_PIXELS_PAGINA}."
-                    )
+                verificar_prazo()
+                verificar_tamanho_pagina(pagina, numero)
                 texto = (pagina.extract_text() or "").strip()
                 # Algumas páginas podem ter texto e outras ser digitalizadas.
                 # Texto nativo curto não dispensa o OCR quando há imagem cobrindo
                 # a página (scan com carimbo/rodapé).
                 if not texto or _imagens_cobrem_pagina(pagina):
-                    imagem = _preparar_imagem(pagina.to_image(resolution=300).original)
+                    imagem = _preparar_imagem(
+                        pagina.to_image(resolution=RESOLUCAO_DPI).original
+                    )
                     ocr = _ocr_imagem(imagem, idioma).strip()
                     if ocr and ocr not in texto:
                         texto = f"{texto}\n{ocr}".strip()

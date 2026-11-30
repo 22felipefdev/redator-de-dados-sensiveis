@@ -22,6 +22,7 @@ services:
       AMBIENTE: producao
       OCR_CONCORRENCIA: "2"
       OCR_TIMEOUT: "60"
+      TEMPO_TOTAL_OCR: "60"
       LOG_LEVEL: INFO
       CORS_ORIGINS: "http://localhost:${WEB_PORT:-5173}"
       # Em produção real, substitua pelo domínio do front:

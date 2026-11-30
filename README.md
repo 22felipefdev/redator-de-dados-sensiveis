@@ -193,9 +193,10 @@ O gate verifica: sintaxe, testes do gate/lock/workflows, testes da API, `npm run
 
 O OCR do Tesseract é protegido contra documentos grandes ou travados:
 
-- `TESSERACT_TIMEOUT` (padrão: `30` s) — prazo duro para **cada** chamada ao Tesseract; exceder vira `RuntimeError` com mensagem clara.
+- `TESSERACT_TIMEOUT` (padrão: `30` s) — prazo duro para **cada** chamada ao Tesseract; vale para extração, posições e censura. `OCR_TIMEOUT` (padrão: `60` s) continua como teto por chamada no OCR de imagens, sempre limitado pelo tempo restante.
+- `TEMPO_TOTAL_OCR` (padrão: `60` s) — prazo total da requisição, contado desde o início (inclusive a espera no semáforo) e compartilhado por todas as chamadas. Esgotado, a API devolve `408` antes do abort de `90` s do navegador; um scan longo não fica preso segurando um slot.
 - `MAX_PAGINAS_OCR` (padrão: `50`) — PDFs com mais páginas são rejeitados antes do OCR.
-- `MAX_PIXELS_PAGINA` (padrão: `12 000 000` pixels, ex.: 3000×4000) — páginas acima do teto são rejeitadas.
+- `MAX_PIXELS_PAGINA` (padrão: `12 000 000` pixels) — conta os **pixels rasterizados** a 300 DPI, não as dimensões em pontos. Uma página de 3464×3464 pt (12 Mpt²) vira ~208 Mpx e é rejeitada antes do raster; um A4 tem ~8,7 Mpx.
 - O texto é derivado do `image_to_data` (2 chamadas por imagem em vez de 4), cortando pela metade as execuções do Tesseract.
 - Na censura de PDF, toda página copiada sem caixa também é verificada por OCR (além do texto nativo). Se uma página com imagem não produzir nenhuma palavra e não estiver em branco, a censura falha com `422` em vez de devolver o arquivo — não existe verificação silenciosa de scan.
 
