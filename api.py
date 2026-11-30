@@ -244,8 +244,8 @@ def _tokens_autorizados() -> dict[str, set[str]]:
     return agrupados
 
 
-def autenticar(authorization: str | None = Header(default=None)) -> str:
-    """Exige Bearer válido e falha fechado se a API não foi configurada."""
+def autenticar(authorization: str | None = Header(default=None)) -> set[str]:
+    """Exige Bearer válido e devolve os perfis daquela credencial."""
     tokens = _tokens_autorizados()
     if not tokens:
         raise HTTPException(503, "Autenticação da API não configurada.")
@@ -270,7 +270,23 @@ def autenticar(authorization: str | None = Header(default=None)) -> str:
             "Credencial inválida.",
             headers={"WWW-Authenticate": "Bearer"},
         )
-    return correspondente
+    return tokens[correspondente]
+
+
+def exigir_perfil(perfil: str):
+    """B2: fabrica a dependência que autoriza uma operação específica."""
+
+    def dependencia(perfis: set[str] = Depends(autenticar)) -> set[str]:
+        if perfil not in perfis:
+            raise HTTPException(403, "Perfil sem permissão para esta operação.")
+        return perfis
+
+    return dependencia
+
+
+analisar_perfil = exigir_perfil("analisar")
+censurar_perfil = exigir_perfil("censurar")
+auditar_perfil = exigir_perfil("auditar")
 
 
 def contar_evidencias(evidencias):
@@ -492,7 +508,7 @@ def saude():
 @_com_prazo
 def analisar(
     arquivo: UploadFile = File(...),
-    _credencial: str = Depends(autenticar),
+    _perfis: set[str] = Depends(analisar_perfil),
 ):
     """Recebe o arquivo e devolve os itens confirmados por regex + Presidio."""
     # nome é só o basename: nunca usamos o caminho enviado pelo cliente.
@@ -698,7 +714,7 @@ def censurar(
     itens: str | None = Form(None),
     perfil: str | None = Form(None),
     niveis: str | None = Form(None),
-    _credencial: str = Depends(autenticar),
+    _perfis: set[str] = Depends(censurar_perfil),
 ):
     """Censura PDF e imagem só nos itens que o cliente selecionou.
 

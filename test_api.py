@@ -324,6 +324,83 @@ class TesteAutenticacao(unittest.TestCase):
         self.assertEqual(resposta.status_code, 503)
 
 
+class TesteAutorizacaoPorPerfil(unittest.TestCase):
+    """B2: analisar, censurar e auditar são permissões separadas."""
+
+    def _arquivo(self):
+        return {"arquivo": ("perfil.txt", b"CPF 529.982.247-25", "text/plain")}
+
+    def _censurar(self, cliente_perfil):
+        return cliente_perfil.post(
+            "/api/censurar",
+            files={"arquivo": ("perfil.png", imagem_com_cpf(), "image/png")},
+            data={"itens": selecao_json(("123.456.789-09", "CPF"))},
+        )
+
+    def _cliente(self, token):
+        return TestClient(app, headers={"Authorization": f"Bearer {token}"})
+
+    def _perfis(self):
+        return {
+            "AUTH_TOKEN_ANALISAR": "so-analisar",
+            "AUTH_TOKEN_CENSURAR": "so-censurar",
+            "AUTH_TOKEN_AUDITAR": "so-auditar",
+        }
+
+    def test_perfil_analisar_nao_pode_censurar(self):
+        with patch.dict(os.environ, self._perfis()):
+            cliente_perfil = self._cliente("so-analisar")
+            self.assertEqual(
+                cliente_perfil.post("/api/analisar", files=self._arquivo()).status_code,
+                200,
+            )
+            self.assertEqual(
+                self._censurar(cliente_perfil).status_code,
+                403,
+            )
+
+    def test_perfil_censurar_nao_pode_analisar(self):
+        with patch.dict(os.environ, self._perfis()):
+            cliente_perfil = self._cliente("so-censurar")
+            self.assertEqual(
+                self._censurar(cliente_perfil).status_code,
+                200,
+            )
+            self.assertEqual(
+                cliente_perfil.post("/api/analisar", files=self._arquivo()).status_code,
+                403,
+            )
+
+    def test_perfil_auditar_nao_acessa_documentos(self):
+        with patch.dict(os.environ, self._perfis()):
+            cliente_perfil = self._cliente("so-auditar")
+            self.assertEqual(
+                cliente_perfil.post("/api/analisar", files=self._arquivo()).status_code,
+                403,
+            )
+            self.assertEqual(
+                self._censurar(cliente_perfil).status_code,
+                403,
+            )
+
+    def test_token_pode_acumular_perfis(self):
+        perfis = {
+            "AUTH_TOKEN_ANALISAR": "multi",
+            "AUTH_TOKEN_CENSURAR": "multi",
+            "AUTH_TOKEN_AUDITAR": "so-auditar",
+        }
+        with patch.dict(os.environ, perfis):
+            cliente_perfil = self._cliente("multi")
+            self.assertEqual(
+                cliente_perfil.post("/api/analisar", files=self._arquivo()).status_code,
+                200,
+            )
+            self.assertEqual(
+                self._censurar(cliente_perfil).status_code,
+                200,
+            )
+
+
 class TesteExtracaoDeTexto(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
