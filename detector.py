@@ -10,6 +10,10 @@ TIPOS_E_RISCOS = (
     ("cnpjs_validos", "CNPJ", "alto"),
     ("cartoes_credito_validados", "Cartão de crédito", "alto"),
     ("rgs_rotulados", "RG", "alto"),
+    ("cnhs", "CNH", "alto"),
+    ("titulos", "Título", "alto"),
+    ("pis_nis", "PIS/NIS", "alto"),
+    ("ceps", "CEP", "medio"),
     ("agencias_bancarias", "Agência bancária", "alto"),
     ("contas_bancarias", "Conta bancária", "alto"),
     ("chaves_pix", "Chave PIX", "alto"),
@@ -63,6 +67,10 @@ def cruzar_evidencias(texto, evidencias_regex, resultados_presidio):
         "BR_AGENCIA": ("agencias_bancarias", normalizar_digitos),
         "BR_CONTA": ("contas_bancarias", normalizar_digitos),
         "BR_PIX": ("chaves_pix", normalizar_digitos),
+        "BR_CEP": ("ceps", normalizar_digitos),
+        "BR_CNH": ("cnhs", normalizar_digitos),
+        "BR_TITULO": ("titulos", normalizar_digitos),
+        "BR_PIS_NIS": ("pis_nis", normalizar_digitos),
     }
     encontrados_presidio = {}
     for resultado in resultados_presidio:
@@ -122,6 +130,13 @@ def cruzar_evidencias(texto, evidencias_regex, resultados_presidio):
         valor for valor in confirmadas.get("chaves_pix", [])
         if normalizar_digitos(valor) not in cpfs
     ]
+    # CNH, título e PIS/NIS têm o mesmo tamanho do CPF. Se o OCR associar o
+    # rótulo errado, o CPF prevalece: o dado continua censurado uma só vez.
+    for chave in ("cnhs", "titulos", "pis_nis"):
+        confirmadas[chave] = [
+            valor for valor in confirmadas.get(chave, [])
+            if normalizar_digitos(valor) not in cpfs
+        ]
     # E-mails reparados não têm '@' no OCR: não dependem do Presidio.
     confirmadas["emails_reparados"] = [
         email["valor"]

@@ -118,6 +118,39 @@ PADRAO_PIX = re.compile(
     r"|[A-Za-z0-9]{32}|[0-9]{10,13})",
     re.IGNORECASE,
 )
+# Documentos adicionais. Todos exigem rótulo explícito, exceto o CEP já
+# hifenizado (00000-000), cuja forma é inequívoca. Sem isso, números de
+# protocolo e tabelas virariam documento só por terem 8 ou 11 dígitos.
+PADRAO_CEP = re.compile(
+    r"(?<![0-9])(?:"
+    r"\b(?:cep|c[óo]digo[ \t]+de[ \t]+endere[çc]amento[ \t]+postal)\b"
+    r"[ \t]*[:#=\-]?[ \t]*(?P<rotulo>[0-9]{5}-?[0-9]{3})"
+    r"|(?P<sem_rotulo>[0-9]{5}-[0-9]{3})"
+    r")(?![0-9])",
+    re.IGNORECASE,
+)
+PADRAO_CNH = re.compile(
+    r"\b(?:cnh|carteira[ \t]+de[ \t]+(?:motorista|habilita[çc][aã]o)"
+    r"|habilita[çc][aã]o)\b[ \t]*[:#=\-]?[ \t]*(?:\r?\n[ \t]*)?"
+    r"(?P<valor>(?<![0-9])(?:[0-9]{11}|"
+    r"[0-9]{3}[ \t.\-][0-9]{3}[ \t.\-][0-9]{3}[ \t.\-][0-9]{2})(?![0-9]))",
+    re.IGNORECASE,
+)
+PADRAO_TITULO = re.compile(
+    r"\b(?:t[íi]tulo(?:[ \t]+de[ \t]+eleitor|[ \t]+eleitoral)?|eleitoral)\b"
+    r"[ \t]*[:#=\-]?[ \t]*(?:\r?\n[ \t]*)?"
+    r"(?P<valor>(?<![0-9])(?:[0-9]{4}[ \t.\-][0-9]{4}[ \t.\-][0-9]{3,4}"
+    r"|[0-9]{11,12})(?![0-9]))",
+    re.IGNORECASE,
+)
+PADRAO_PIS_NIS = re.compile(
+    r"\b(?:pis(?:[ \t]*/[ \t]*pasep)?|nis|nit"
+    r"|programa[ \t]+de[ \t]+integra[çc][aã]o[ \t]+social)\b"
+    r"[ \t]*[:#=\-]?[ \t]*(?:\r?\n[ \t]*)?"
+    r"(?P<valor>(?<![0-9])(?:[0-9]{11}|"
+    r"[0-9]{3}[ \t.\-][0-9]{5}[ \t.\-][0-9]{2}[ \t.\-][0-9]{1})(?![0-9]))",
+    re.IGNORECASE,
+)
 PADRAO_CARTAO = re.compile(
     r"(?<![0-9])(?<![0-9][ \t.\-/])"
     r"(?:[0-9][ \t.-]?){11,18}[0-9]"
@@ -275,6 +308,28 @@ def validar_chave_pix(valor: str) -> bool:
     ))
 
 
+def validar_cep(valor: str) -> bool:
+    digitos = normalizar_digitos(valor)
+    return len(digitos) == 8 and len(set(digitos)) > 1
+
+
+def validar_cnh(valor: str) -> bool:
+    digitos = normalizar_digitos(valor)
+    return len(digitos) == 11 and len(set(digitos)) > 1
+
+
+def validar_titulo(valor: str) -> bool:
+    digitos = normalizar_digitos(valor)
+    return 11 <= len(digitos) <= 12 and len(set(digitos)) > 1
+
+
+def validar_pis_nis(valor: str) -> bool:
+    # A checagem estrutural basta: o rótulo já evita confundir com protocolo,
+    # e um dígito verificador corrompido pelo OCR não pode virar falso negativo.
+    digitos = normalizar_digitos(valor)
+    return len(digitos) == 11 and len(set(digitos)) > 1
+
+
 def extrair_emails_provaveis(texto: str) -> list[dict]:
     """E-mails sem '@' legível. 'valor_ocr' é EXATAMENTE o que o OCR leu."""
     achados = []
@@ -422,6 +477,29 @@ def extrair_chaves_pix(texto: str) -> list[str]:
     return list(dict.fromkeys(v for v in achados if validar_chave_pix(v)))
 
 
+def extrair_ceps(texto: str) -> list[str]:
+    achados = (
+        m.group("rotulo") or m.group("sem_rotulo")
+        for m in PADRAO_CEP.finditer(texto)
+    )
+    return list(dict.fromkeys(v for v in achados if validar_cep(v)))
+
+
+def extrair_cnhs(texto: str) -> list[str]:
+    achados = (m.group("valor") for m in PADRAO_CNH.finditer(texto))
+    return list(dict.fromkeys(v for v in achados if validar_cnh(v)))
+
+
+def extrair_titulos(texto: str) -> list[str]:
+    achados = (m.group("valor") for m in PADRAO_TITULO.finditer(texto))
+    return list(dict.fromkeys(v for v in achados if validar_titulo(v)))
+
+
+def extrair_pis_nis(texto: str) -> list[str]:
+    achados = (m.group("valor") for m in PADRAO_PIS_NIS.finditer(texto))
+    return list(dict.fromkeys(v for v in achados if validar_pis_nis(v)))
+
+
 def remover_colisoes(confirmados: set[tuple[str, str]]) -> set[tuple[str, str]]:
     """Um mesmo número não pode ser CNPJ e cartão ao mesmo tempo."""
     cnpjs = {valor for tipo, valor in confirmados if tipo == "CNPJ"}
@@ -446,4 +524,8 @@ def extrair_evidencias(texto: str):
         "agencias_bancarias": extrair_agencias(texto),
         "contas_bancarias": extrair_contas(texto),
         "chaves_pix": extrair_chaves_pix(texto),
+        "ceps": extrair_ceps(texto),
+        "cnhs": extrair_cnhs(texto),
+        "titulos": extrair_titulos(texto),
+        "pis_nis": extrair_pis_nis(texto),
     }

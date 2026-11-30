@@ -2900,6 +2900,44 @@ class TesteSeparacaoDeBlocos(unittest.TestCase):
             )
 
 
+class TesteNovosTiposDeDocumento(unittest.TestCase):
+    """CEP, CNH, título e PIS/NIS entram como tipos confirmados."""
+
+    def _relatorio(self, texto):
+        return identificar_dados_sensiveis(
+            texto, extrair_evidencias(texto), analisar_texto(texto)
+        )
+
+    def test_cep_confirmado_com_rotulo_e_no_formato_curto(self):
+        texto = "CEP: 01310-100\nEntrega: 01310-100"
+        itens = [
+            (item.tipo, item.dado) for item in self._relatorio(texto).itens
+        ]
+        self.assertIn(("CEP", "01310-100"), itens)
+        self.assertEqual(itens.count(("CEP", "01310-100")), 1)
+
+    def test_cnh_titulo_e_pis_sao_confirmados_com_rotulo(self):
+        texto = (
+            "CNH: 12345678901\n"
+            "Título de eleitor: 1234 5678 9012\n"
+            "PIS: 123.45678.90-1\n"
+            "NIS: 123.45678.90-1"
+        )
+        tipos = {item.tipo for item in self._relatorio(texto).itens}
+        self.assertTrue({"CNH", "Título", "PIS/NIS"} <= tipos)
+
+    def test_numero_sem_rotulo_nao_vira_documento(self):
+        texto = "Protocolo 56413953767\nSequencia 01310100"
+        tipos = {item.tipo for item in self._relatorio(texto).itens}
+        for tipo in ("CEP", "CNH", "Título", "PIS/NIS"):
+            self.assertNotIn(tipo, tipos)
+
+    def test_dominio_dos_novos_tipos_e_pessoal(self):
+        for tipo in ("CEP", "CNH", "Título", "PIS/NIS"):
+            with self.subTest(tipo=tipo):
+                self.assertEqual(dominios.dominio_de(tipo), "pessoal")
+
+
 class TesteDominios(unittest.TestCase):
     def test_classificacao_nos_quatro_dominios(self):
         casos = {

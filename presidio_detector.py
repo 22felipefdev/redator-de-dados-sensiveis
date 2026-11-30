@@ -164,6 +164,23 @@ reconhecedor_pix = PatternRecognizer(
 )
 analisador.registry.add_recognizer(reconhecedor_pix)
 
+# Os quatro documentos adicionais usam exatamente os mesmos padrões do
+# regex_parser: a detecção só confirma quando as duas camadas concordam.
+for nome_entidade, padrao, contexto in (
+    ("BR_CEP", PADRAO_CEP, ["cep", "endereco", "endereço", "postal", "logradouro"]),
+    ("BR_CNH", PADRAO_CNH, ["cnh", "habilitacao", "habilitação", "motorista"]),
+    ("BR_TITULO", PADRAO_TITULO, ["titulo", "título", "eleitor", "eleitoral"]),
+    ("BR_PIS_NIS", PADRAO_PIS_NIS, ["pis", "pasep", "nis", "nit", "social"]),
+):
+    analisador.registry.add_recognizer(
+        PatternRecognizer(
+            supported_entity=nome_entidade,
+            supported_language="pt",
+            patterns=[Pattern(name=nome_entidade.lower(), regex=padrao.pattern, score=0.5)],
+            context=contexto,
+        )
+    )
+
 
 # Rótulos de telefone na mesma linha: um número com DDD também pode passar no
 # Luhn quando tem 13 dígitos, então a validação matemática sozinha não basta.
@@ -190,6 +207,10 @@ def analisar_texto(texto: str):
             "BR_AGENCIA",
             "BR_CONTA",
             "BR_PIX",
+            "BR_CEP",
+            "BR_CNH",
+            "BR_TITULO",
+            "BR_PIS_NIS",
         ],
     )
     resultados_validos = []
@@ -232,6 +253,28 @@ def analisar_texto(texto: str):
             if not (
                 correspondencia and validar(correspondencia.group("valor"))
             ):
+                continue
+
+        if resultado.entity_type in (
+            "BR_CEP", "BR_CNH", "BR_TITULO", "BR_PIS_NIS",
+        ):
+            padrao, validar = {
+                "BR_CEP": (PADRAO_CEP, validar_cep),
+                "BR_CNH": (PADRAO_CNH, validar_cnh),
+                "BR_TITULO": (PADRAO_TITULO, validar_titulo),
+                "BR_PIS_NIS": (PADRAO_PIS_NIS, validar_pis_nis),
+            }[resultado.entity_type]
+            correspondencia = padrao.search(trecho)
+            if not correspondencia:
+                continue
+            if resultado.entity_type == "BR_CEP":
+                valor = (
+                    correspondencia.group("rotulo")
+                    or correspondencia.group("sem_rotulo")
+                )
+            else:
+                valor = correspondencia.group("valor")
+            if not validar(valor):
                 continue
 
         resultados_validos.append(resultado)

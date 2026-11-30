@@ -9,6 +9,8 @@ Monorepo com a API e a interface web do scanner.
 
 A API não devolve o documento: responde com os trechos detectados, classificação, risco, sinalização de revisão e — para imagens/PDFs digitalizados — as posições das palavras para o navegador pintar a redação.
 
+Além de CPF, CNPJ, RG, cartão, e-mail, telefone, data de nascimento, ofício, agência, conta e PIX, o backend confirma **CEP, CNH, título e PIS/NIS** quando regex e Presidio concordam. CEP sem hífen e os demais documentos exigem rótulo explícito: números de protocolo ou tabela não viram documento só por terem 8 a 12 dígitos. Se um desses valores for igual a um CPF confirmado, o CPF prevalece na classificação.
+
 ## Estrutura
 
 ```text
