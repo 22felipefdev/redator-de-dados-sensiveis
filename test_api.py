@@ -200,6 +200,72 @@ def pdf_com_objetos_ocultos() -> bytes:
         return destino.getvalue()
 
 
+def pdf_com_anexos() -> bytes:
+    """PDF com anexo embutido em `/Names`, `/AF` no catálogo e `/AF` nas páginas.
+
+    A página 1 tem o alvo (fica rasterizada na censura) e a página 2 é
+    preservada com texto: os dois caminhos de saída precisam terminar sem
+    nenhum arquivo associado.
+    """
+    with pikepdf.open(io.BytesIO(pdf_texto("CPF: 123.456.789-09", "sem alvo"))) as pdf:
+        fluxo = pdf.make_stream(b"conteudo do anexo: dado sensivel")
+        fluxo.Type = pikepdf.Name("/EmbeddedFile")
+        arquivo = pikepdf.Dictionary(
+            Type=pikepdf.Name("/Filespec"),
+            F=pikepdf.String("anexo.txt"),
+            UF=pikepdf.String("anexo.txt"),
+            EF=pikepdf.Dictionary(F=fluxo),
+        )
+        indireto = pdf.make_indirect(arquivo)
+        pdf.Root.Names = pikepdf.Dictionary(
+            EmbeddedFiles=pikepdf.Dictionary(
+                Names=pikepdf.Array([pikepdf.String("anexo.txt"), indireto])
+            )
+        )
+        pdf.Root.AF = pikepdf.Array([indireto])
+        for pagina in pdf.pages:
+            pagina.obj.AF = pikepdf.Array([indireto])
+        destino = io.BytesIO()
+        pdf.save(destino)
+        return destino.getvalue()
+
+
+def _anexos_no_pdf(conteudo: bytes) -> list[str]:
+    """Estruturas de arquivo associado alcançáveis a partir do catálogo.
+
+    Procura `/AF`, árvores de nomes de anexos, filespecs e fluxos embutidos
+    andando pelo grafo de objetos do arquivo aberto.
+    """
+    achados: list[str] = []
+    with pikepdf.open(io.BytesIO(conteudo)) as pdf:
+        visitados: set[tuple[int, int]] = set()
+
+        def andar(objeto, caminho: str) -> None:
+            if isinstance(objeto, pikepdf.Array):
+                for indice, item in enumerate(objeto):
+                    andar(item, f"{caminho}[{indice}]")
+                return
+            if not isinstance(objeto, (pikepdf.Dictionary, pikepdf.Stream)):
+                return
+            gen = tuple(objeto.objgen)
+            if gen != (0, 0):
+                if gen in visitados:
+                    return
+                visitados.add(gen)
+            tipo = objeto.get("/Type")
+            if tipo in (pikepdf.Name("/Filespec"), pikepdf.Name("/EmbeddedFile")):
+                achados.append(f"{caminho} {tipo}")
+            if "/EF" in objeto:
+                achados.append(f"{caminho}/EF")
+            for chave in objeto.keys():
+                if chave in ("/AF", "/Names", "/EmbeddedFiles"):
+                    achados.append(f"{caminho}/{chave}")
+                andar(objeto[chave], f"{caminho}/{chave}")
+
+        andar(pdf.Root, "")
+    return achados
+
+
 def pdf_imagem(imagem: Image.Image, largura: float, altura: float) -> bytes:
     """Monta um PDF digitalizado com a imagem preenchendo a página, sem perda.
 
@@ -3232,6 +3298,80 @@ class TesteHigienePdf(unittest.TestCase):
             for pagina in saida.pages:
                 self.assertNotIn("/Annots", pagina.obj)
         self.assertNotIn(b"segredo", resposta.content)
+
+
+class TesteAnexosDePdf(unittest.TestCase):
+    """Anexos associados (`/AF`, `/Names`) não podem sobreviver à saída."""
+
+    def setUp(self):
+        # O PDF de teste tem texto nativo; o C1 exige a regra explícita.
+        ambiente = patch.dict(os.environ, {"PDF_TEXTO_NATIVO": "1"})
+        ambiente.start()
+        self.addCleanup(ambiente.stop)
+
+    def test_censura_remove_anexos_das_paginas_alterada_e_preservada(self):
+        """Página 1 é rasterizada e a 2 é copiada: nenhuma pode guardar anexo."""
+        resposta = cliente.post(
+            "/api/censurar",
+            files={
+                "arquivo": ("anexos.pdf", pdf_com_anexos(), "application/pdf")
+            },
+            data={"itens": selecao_json(("123.456.789-09", "CPF"))},
+        )
+        self.assertEqual(resposta.status_code, 200)
+        self.assertEqual(_anexos_no_pdf(resposta.content), [])
+        with pikepdf.open(io.BytesIO(resposta.content)) as saida:
+            self.assertNotIn("/AF", saida.Root)
+            self.assertNotIn("/Names", saida.Root)
+            for indice, pagina in enumerate(saida.pages, start=1):
+                with self.subTest(pagina=indice):
+                    self.assertNotIn("/AF", pagina.obj)
+
+    def test_copia_sem_censura_tambem_remove_anexos(self):
+        """Perfil que mantém tudo ainda passa pelo `limpar_pdf` sem anexo."""
+        resposta = cliente.post(
+            "/api/censurar",
+            files={
+                "arquivo": ("anexos.pdf", pdf_com_anexos(), "application/pdf")
+            },
+            data={
+                "itens": selecao_json(("123.456.789-09", "CPF", "pessoal")),
+                "perfil": "interno",
+            },
+        )
+        self.assertEqual(resposta.status_code, 200)
+        self.assertEqual(_anexos_no_pdf(resposta.content), [])
+        with pikepdf.open(io.BytesIO(resposta.content)) as saida:
+            for indice, pagina in enumerate(saida.pages, start=1):
+                with self.subTest(pagina=indice):
+                    self.assertNotIn("/AF", pagina.obj)
+
+    def test_saida_com_anexo_e_rejeitada_na_pos_verificacao(self):
+        """Se a limpeza escapar de um anexo, a pós-verificação barra a saída."""
+        with patch("censura._limpar_pdf"):
+            resposta = cliente.post(
+                "/api/censurar",
+                files={
+                    "arquivo": ("anexos.pdf", pdf_com_anexos(), "application/pdf")
+                },
+                data={"itens": selecao_json(("123.456.789-09", "CPF"))},
+            )
+        self.assertEqual(resposta.status_code, 422)
+
+    def test_copia_com_anexo_rejeitada_tambem_no_limpar_pdf(self):
+        """O caminho de cópia sem censura também falha fechado."""
+        with patch("censura._limpar_pdf"):
+            resposta = cliente.post(
+                "/api/censurar",
+                files={
+                    "arquivo": ("anexos.pdf", pdf_com_anexos(), "application/pdf")
+                },
+                data={
+                    "itens": selecao_json(("123.456.789-09", "CPF", "pessoal")),
+                    "perfil": "interno",
+                },
+            )
+        self.assertEqual(resposta.status_code, 400)
 
 
 class TestePerfis(unittest.TestCase):

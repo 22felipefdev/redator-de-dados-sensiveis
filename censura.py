@@ -578,12 +578,98 @@ def _remover_chaves(dicionario, chaves: tuple[str, ...]) -> None:
             del dicionario[chave]
 
 
+# Chaves que só existem para carregar arquivo associado ao documento.
+_CHAVES_ANEXO = ("/AF", "/Names", "/EmbeddedFiles")
+_TIPOS_ANEXO = (pikepdf.Name("/Filespec"), pikepdf.Name("/EmbeddedFile"))
+
+
+def _e_arquivo_associado(objeto) -> bool:
+    """Objeto que é (ou guarda) arquivo embutido: filespec ou fluxo `EF`."""
+    if not isinstance(objeto, (pikepdf.Dictionary, pikepdf.Stream)):
+        return False
+    return objeto.get("/Type") in _TIPOS_ANEXO or "/EF" in objeto
+
+
+def _remover_anexos(objeto, visitados: set[tuple[int, int]]) -> None:
+    """Varre o grafo de objetos removendo anexo e toda referência a ele.
+
+    Catálogo, páginas e qualquer objeto alcançável passam por aqui; ciclo
+    é cortado por `visitados`. O que ficar sem referência não é gravado
+    pelo pikepdf na saída.
+    """
+    if isinstance(objeto, pikepdf.Array):
+        for indice in range(len(objeto) - 1, -1, -1):
+            item = objeto[indice]
+            if _e_arquivo_associado(item):
+                del objeto[indice]
+            else:
+                _remover_anexos(item, visitados)
+        return
+    if not isinstance(objeto, (pikepdf.Dictionary, pikepdf.Stream)):
+        return
+    gen = tuple(objeto.objgen)
+    if gen != (0, 0):
+        if gen in visitados:
+            return
+        visitados.add(gen)
+    for chave in list(objeto.keys()):
+        if chave in _CHAVES_ANEXO:
+            del objeto[chave]
+            continue
+        valor = objeto[chave]
+        if _e_arquivo_associado(valor):
+            del objeto[chave]
+            continue
+        _remover_anexos(valor, visitados)
+
+
+def _exigir_sem_anexo(conteudo: bytes) -> None:
+    """Pós-verificação: saída com arquivo associado não é devolvida.
+
+    Reabre o arquivo gravado e anda pelo grafo a partir do catálogo;qualquer `/AF`, árvore de nomes de anexos, filespec ou fluxo `EF`
+    alcançável barra a entrega com falha fechada.
+    """
+    with pikepdf.open(io.BytesIO(conteudo)) as pdf:
+        achados: list[str] = []
+        visitados: set[tuple[int, int]] = set()
+
+        def andar(objeto, caminho: str) -> None:
+            if isinstance(objeto, pikepdf.Array):
+                for indice, item in enumerate(objeto):
+                    andar(item, f"{caminho}[{indice}]")
+                return
+            if not isinstance(objeto, (pikepdf.Dictionary, pikepdf.Stream)):
+                return
+            gen = tuple(objeto.objgen)
+            if gen != (0, 0):
+                if gen in visitados:
+                    return
+                visitados.add(gen)
+            tipo = objeto.get("/Type")
+            if tipo in _TIPOS_ANEXO:
+                achados.append(f"{caminho} {tipo}")
+            if "/EF" in objeto:
+                achados.append(f"{caminho}/EF")
+            for chave in objeto.keys():
+                if chave in _CHAVES_ANEXO:
+                    achados.append(f"{caminho}/{chave}")
+                andar(objeto[chave], f"{caminho}/{chave}")
+
+        andar(pdf.Root, "")
+    if achados:
+        raise CensuraNaoVerificadaError(
+            "A verificação final encontrou arquivo associado na saída."
+        )
+
+
 def _limpar_pdf(saida: pikepdf.Pdf) -> None:
     """Remove objetos que podem guardar dados fora do conteúdo visível.
 
     Vale para o documento inteiro e para cada página copiada sem alvo:
     metadata, XMP, anexos/nomes, anotações, formulários e ações automáticas.
-    Páginas rasterizadas já nascem vazias em `_inserir_raster`.
+    Anexos associados (`/AF`, filespecs, fluxos embutidos) são varridos
+    recursivamente no grafo inteiro. Páginas rasterizadas já nascem vazias
+    em `_inserir_raster`.
     """
     for chave in list(saida.docinfo.keys()):
         del saida.docinfo[chave]
@@ -605,6 +691,7 @@ def _limpar_pdf(saida: pikepdf.Pdf) -> None:
             pagina.obj,
             ("/Annots", "/AA", "/Metadata"),
         )
+    _remover_anexos(saida.Root, set())
 
 
 def limpar_pdf(conteudo: bytes) -> bytes:
@@ -618,7 +705,9 @@ def limpar_pdf(conteudo: bytes) -> bytes:
         _limpar_pdf(saida)
         buffer = io.BytesIO()
         saida.save(buffer, compress_streams=True)
-        return buffer.getvalue()
+        saida_bytes = buffer.getvalue()
+    _exigir_sem_anexo(saida_bytes)
+    return saida_bytes
 
 
 def _inserir_raster(saida: pikepdf.Pdf, imagem: Image.Image) -> None:
@@ -767,4 +856,6 @@ def censurar_pdf(conteudo: bytes, texto: str, itens: list[dict]) -> bytes:
         _limpar_pdf(saida)
         buffer = io.BytesIO()
         saida.save(buffer, compress_streams=True)
-        return buffer.getvalue()
+        saida_bytes = buffer.getvalue()
+    _exigir_sem_anexo(saida_bytes)
+    return saida_bytes
