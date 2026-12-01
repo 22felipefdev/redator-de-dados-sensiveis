@@ -19,9 +19,11 @@ server {
         return 404;
     }
 
-    # Toda entrada HTTP é redirecionada para HTTPS.
+    # Toda entrada HTTP é redirecionada para HTTPS. `${PORTA_HTTPS}` é o
+    # sufixo calculado pelo entrypoint a partir de `HTTPS_PORT`: vazio quando
+    # o TLS está publicado em 443, `:porta` em qualquer outro caso.
     location / {
-        return 301 https://$host$request_uri;
+        return 301 https://$host${PORTA_HTTPS}$request_uri;
     }
 }
 

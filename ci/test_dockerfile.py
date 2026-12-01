@@ -125,7 +125,7 @@ class TesteComposeDeProducao(unittest.TestCase):
             web.get("volumes", []),
         )
         self.assertIn(
-            "https://localhost:${WEB_PORT:-5173}",
+            "${CORS_ORIGINS:-https://localhost}",
             api.get("environment", {}).get("CORS_ORIGINS", ""),
         )
 

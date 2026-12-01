@@ -59,11 +59,10 @@ Produção, sem recarga de código e com rootfs somente leitura:
 
 ```bash
 API_AUTH_TOKEN="token-fornecido-fora-do-repo" \
-HTTP_PORT=8081 WEB_PORT=5174 \
 TLS_CERT_DIR=/caminho/para/certificados docker compose -f docker-compose.prod.yml up -d --build
 ```
 
-O diretório informado em `TLS_CERT_DIR` precisa conter `fullchain.pem` e `privkey.pem` legíveis pelo usuário `101` do container; nenhum certificado entra no repositório. `API_AUTH_TOKEN` é a credencial interna: o Vite a injeta no proxy de desenvolvimento e o Nginx a renderiza no container de produção. Ela nunca entra no bundle do navegador, e a API falha fechado se nenhum token estiver configurado. O Nginx redireciona `HTTP_PORT` para HTTPS em `WEB_PORT`, aplica TLS 1.2/1.3, HSTS, limite de corpo, rate limit e headers de segurança. A API **não publica porta no host**: só o Nginx a alcança na rede interna do Compose, e o compose de release não reintroduz essa publicação.
+Por padrão a produção publica HTTP em `80` e TLS em `443` (`HTTP_PORT` e `WEB_PORT` sobrescrevem). O diretório informado em `TLS_CERT_DIR` precisa conter `fullchain.pem` e `privkey.pem` legíveis pelo usuário `101` do container; nenhum certificado entra no repositório. `API_AUTH_TOKEN` é a credencial interna: o Vite a injeta no proxy de desenvolvimento e o Nginx a renderiza no container de produção. Ela nunca entra no bundle do navegador, e a API falha fechado se nenhum token estiver configurado. O Nginx redireciona `HTTP_PORT` para HTTPS em `WEB_PORT` (o entrypoint injeta a porta publicada no `Location` do `301`, com sufixo vazio em 443), aplica TLS 1.2/1.3, HSTS, limite de corpo, rate limit e headers de segurança. Ao mudar `WEB_PORT`, ajuste também `CORS_ORIGINS` para a origem exata que o navegador enviar. A API **não publica porta no host**: só o Nginx a alcança na rede interna do Compose, e o compose de release não reintroduz essa publicação.
 
 Deploy por digest (os valores vêm dos artefatos `evidencias-api` e `evidencias-web` do Release):
 

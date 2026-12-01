@@ -142,7 +142,7 @@ class TesteConfiguracaoDoProxy(unittest.TestCase):
         conteudo = (RAIZ / "web" / "nginx.conf.template").read_text(encoding="utf-8")
         for trecho in (
             "listen 8080;",
-            "return 301 https://$host$request_uri;",
+            "return 301 https://$host${PORTA_HTTPS}$request_uri;",
             "listen 8443 ssl;",
             "ssl_certificate /etc/nginx/certs/fullchain.pem;",
             "ssl_certificate_key /etc/nginx/certs/privkey.pem;",

@@ -7,6 +7,7 @@ precisam continuar chegando ao backend.
 """
 import re
 import shutil
+import socket
 import ssl
 import subprocess
 import tempfile
@@ -17,6 +18,8 @@ from datetime import datetime, timedelta, timezone
 from http.client import HTTPConnection, HTTPSConnection
 from ipaddress import IPv4Address
 from pathlib import Path
+
+import yaml
 
 from cryptography import x509
 from cryptography.hazmat.primitives import hashes, serialization
@@ -130,6 +133,44 @@ class TesteConfiguracaoDoProxy(unittest.TestCase):
             self.assertNotIn("segredo-de-maquina", bloco)
 
 
+class TesteDestinoDoRedirect(unittest.TestCase):
+    """O 301 precisa apontar para a porta em que o TLS realmente está publicado."""
+
+    def _compose(self) -> dict:
+        return yaml.safe_load(
+            (RAIZ / "docker-compose.prod.yml").read_text(encoding="utf-8")
+        )
+
+    def test_compose_publica_http_em_80_e_tls_em_443(self):
+        web = self._compose()["services"]["web"]
+        self.assertIn("${HTTP_PORT:-80}:8080", web.get("ports", []))
+        self.assertIn("${WEB_PORT:-443}:8443", web.get("ports", []))
+
+    def test_proxy_recebe_a_porta_publicada_de_tls(self):
+        web = self._compose()["services"]["web"]
+        self.assertEqual(
+            web["environment"]["HTTPS_PORT"], "${WEB_PORT:-443}"
+        )
+
+    def test_template_injeta_a_porta_no_redirecionamento(self):
+        modelo = (RAIZ / "web" / "nginx.conf.template").read_text(
+            encoding="utf-8"
+        )
+        self.assertIn(
+            "return 301 https://$host${PORTA_HTTPS}$request_uri;", modelo
+        )
+        entrypoint = (RAIZ / "web" / "entrypoint.sh").read_text(encoding="utf-8")
+        self.assertIn("${API_AUTH_TOKEN} ${PORTA_HTTPS}", entrypoint)
+        self.assertIn("PORTA_HTTPS", entrypoint)
+
+    def test_cors_publica_a_origem_padrao_sem_porta(self):
+        """Com TLS em 443 o navegador envia Origin sem a porta."""
+        api = self._compose()["services"]["api"]
+        self.assertEqual(
+            api["environment"]["CORS_ORIGINS"], "${CORS_ORIGINS:-https://localhost}"
+        )
+
+
 class TesteRequisicaoRealNoProxy(unittest.TestCase):
     """Requisição de verdade contra o Nginx de produção."""
 
@@ -160,8 +201,12 @@ class TesteRequisicaoRealNoProxy(unittest.TestCase):
         if self._rede_criada:
             _docker("network", "rm", self.rede)
 
-    def _subir(self) -> HTTPSConnection:
-        """Sobe backend falso + proxy e devolve a conexão TLS do proxy."""
+    def _subir(self, porta_https: str = "") -> HTTPSConnection:
+        """Sobe backend falso + proxy e devolve a conexão TLS do proxy.
+
+        `porta_https` é o sufixo `${PORTA_HTTPS}` que o entrypoint calcula a
+        partir de `HTTPS_PORT`: vazio para 443, `:8443` para outra porta.
+        """
         temporario = Path(tempfile.mkdtemp(prefix="teste-nginx-"))
         self.addCleanup(lambda: _remover(temporario))
         cadeia, _ = _certificado(temporario)
@@ -176,7 +221,9 @@ class TesteRequisicaoRealNoProxy(unittest.TestCase):
             encoding="utf-8",
         )
         (temporario / "proxy.conf").write_text(
-            configuracao_renderida(API_AUTH_TOKEN="token-de-teste"),
+            configuracao_renderida(
+                API_AUTH_TOKEN="token-de-teste", PORTA_HTTPS=porta_https
+            ),
             encoding="utf-8",
         )
 
@@ -286,6 +333,35 @@ class TesteRequisicaoRealNoProxy(unittest.TestCase):
             resposta.getheader("Location", "").startswith("https://"),
             "o redirecionamento precisa apontar para https://",
         )
+
+    def _redirecionamento(self, porta_https: str) -> str:
+        """Faz GET HTTP e devolve o Location do 301."""
+        self._subir(porta_https=porta_https)
+        simples = HTTPConnection("127.0.0.1", self._porta("8080"), timeout=5)
+        self.addCleanup(simples.close)
+        simples.request("GET", "/pagina")
+        resposta = simples.getresponse()
+        resposta.read()
+        self.assertEqual(resposta.status, 301)
+        return resposta.getheader("Location", "")
+
+    def test_redirect_padrao_aponta_para_443_sem_porta_exposta(self):
+        """Com TLS publicado em 443 o Location não carrega sufixo de porta."""
+        local = self._redirecionamento(porta_https="")
+        self.assertEqual(local, "https://127.0.0.1/pagina")
+
+    def test_redirect_customizado_carrega_a_porta_publicada(self):
+        """Publicando TLS em outra porta, o Location precisa incluí-la."""
+        local = self._redirecionamento(porta_https=":9443")
+        self.assertEqual(local, "https://127.0.0.1:9443/pagina")
+
+    def test_tls_responde_na_porta_publicada(self):
+        """A requisição TLS real continua funcionando com a porta injetada."""
+        conexao = self._subir(porta_https=":8443")
+        status, headers, corpo = self._get(conexao, "/api/saude")
+        self.assertEqual(status, 200)
+        self.assertEqual(corpo, b"ok")
+        self.assertIn("strict-transport-security", {k.lower() for k in headers})
 
 
 def _remover(diretorio: Path) -> None:

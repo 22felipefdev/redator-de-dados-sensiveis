@@ -161,7 +161,7 @@ Esta tabela é proposta técnica, não política aprovada. O prazo de apagamento
 | # | Item | Prioridade | Status |
 | --- | --- | --- | --- |
 | 1 | Fechar `GET /api/auditoria` no proxy público (bloqueio no Nginx ou rota administrativa com autenticação própria, sem confiar no token de serviço injetado) | Confidencialidade | **Concluído** — `location = /api/auditoria` com `404` nos dois blocos do Nginx; teste de requisição real em `ci/test_nginx.py` |
-| 2 | Corrigir o destino do redirect HTTPS (publicar TLS em `443:8443` e HTTP em `80:8080`, ou injetar a porta no template) | Bloqueador de deploy | Pendente |
+| 2 | Corrigir o destino do redirect HTTPS (publicar TLS em `443:8443` e HTTP em `80:8080`, ou injetar a porta no template) | Bloqueador de deploy | **Concluído** — compose publica `80:8080`/`443:8443`, `HTTPS_PORT` chega ao entrypoint e o `Location` do `301` leva a porta; teste real default e customizado em `ci/test_nginx.py` |
 | 3 | Eliminar anexos associados de PDF: remover `/AF` e referências a arquivos embutidos de forma recursiva, rejeitando a saída se a pós-verificação achar anexo | Confidencialidade | Pendente |
 | 4 | Orçamento agregado de rasterização: somar os pixels estimados de todas as páginas e rejeitar antes do OCR ao ultrapassar o teto, com teto e concorrência dimensionados por benchmark de RAM | Proteção operacional | Pendente |
 
