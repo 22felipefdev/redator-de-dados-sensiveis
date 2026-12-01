@@ -1,6 +1,7 @@
 """Extração de texto de documentos e OCR para PDFs digitalizados/imagens."""
 import json
 import os
+import threading
 from functools import lru_cache
 from pathlib import Path
 
@@ -50,6 +51,17 @@ MAX_PAGINAS_OCR = max(1, int(os.getenv("MAX_PAGINAS_OCR", "50")))
 MAX_PIXELS_PAGINA = max(
     1, int(os.getenv("MAX_PIXELS_PAGINA", str(3000 * 4000)))
 )
+# Orçamento AGREGADO de rasterização do documento inteiro: a soma dos pixels
+# de todas as páginas. Cada página pode passar no teto individual e o PDF
+# ainda assim pedir centenas de Mpx no total; o orçamento barre o arquivo
+# com só geometria, antes do primeiro `to_image` e do primeiro OCR.
+# Dimensionado pelo benchmark de RAM/tempo (STUDY_NOTES): raster+OCR rende
+# ~9 Mpx/s, então 400 Mpx gastam ~45 s do prazo de 60 s e sobra margem para
+# a detecção. O pior caso antes deste teto (50 páginas × 12 Mpx = 600 Mpx)
+# é rejeitado de imediato, sem ocupar slot nem CPU.
+MAX_PIXELS_DOCUMENTO = max(
+    1, int(os.getenv("MAX_PIXELS_DOCUMENTO", str(400 * 1_000_000)))
+)
 # spaCy falha acima de 1 M de caracteres (E088). Ficamos abaixo disso para
 # que texto/PDF OCR nunca vire 500 no Presidio nem chegue inteiro à IA.
 MAX_CARACTERES_TEXTO = max(
@@ -64,6 +76,10 @@ def configuracao_tesseract(psm: int) -> str:
 
 class TextoGrandeDemaisError(ValueError):
     """Texto acima do teto processável pelo Presidio/spaCy."""
+
+
+class OrcamentoRasterExcedidoError(ValueError):
+    """Documento acima do orçamento agregado de rasterização."""
 
 
 def verificar_tamanho_texto(texto: str) -> None:
@@ -92,6 +108,38 @@ def verificar_tamanho_pagina(pagina, numero: int) -> None:
             f"Página {numero} tem {pixels} pixels rasterizados; "
             f"o máximo é {MAX_PIXELS_PAGINA}."
         )
+
+
+def conferir_orcamento_rasterizacao(paginas) -> None:
+    """Soma os pixels de todas as páginas e barra antes do primeiro raster.
+
+    Só lê geometria (largura/altura): nenhum `to_image` roda aqui. O teto
+    individual de cada página vem primeiro para nomear a página culpada;
+    depois a soma é comparada ao orçamento do documento inteiro.
+    """
+    total = 0
+    for numero, pagina in enumerate(paginas, start=1):
+        verificar_tamanho_pagina(pagina, numero)
+        total += pixels_rasterizados(pagina)
+    if total > MAX_PIXELS_DOCUMENTO:
+        raise OrcamentoRasterExcedidoError(
+            f"PDF soma {total} pixels rasterizados; "
+            f"o orçamento é {MAX_PIXELS_DOCUMENTO}."
+        )
+
+
+# O pdfium (pypdfium2) não é thread-safe: com OCR_CONCORRENCIA=2 duas
+# requisições podem abrir/renderizar páginas ao mesmo tempo e corromper a
+# memória do processo (double free/segfault reproduzido no benchmark do
+# item 4). A trava cobre só a chamada ao pdfium; o OCR roda no subprocesso
+# do Tesseract e a detecção em Python seguem em paralelo.
+_trava_rasterizacao = threading.Lock()
+
+
+def rasterizar_pagina(pagina):
+    """Rasteriza a página sob a trava do pdfium e devolve a PIL Image."""
+    with _trava_rasterizacao:
+        return pagina.to_image(resolution=RESOLUCAO_DPI).original
 
 
 def _preparar_imagem(imagem):
@@ -260,12 +308,13 @@ def extrair_texto(caminho, idioma=None):
                 raise ValueError(
                     f"PDF tem {total_paginas} páginas; o máximo é {MAX_PAGINAS_OCR}."
                 )
+            # Orçamento agregado: rejeita com geometria só, antes de
+            # rasterizar/OCR qualquer página.
+            conferir_orcamento_rasterizacao(pdf.pages)
             for numero, pagina in enumerate(pdf.pages, start=1):
                 verificar_prazo()
                 verificar_tamanho_pagina(pagina, numero)
-                imagem = _preparar_imagem(
-                    pagina.to_image(resolution=RESOLUCAO_DPI).original
-                )
+                imagem = _preparar_imagem(rasterizar_pagina(pagina))
                 ocr = _ocr_imagem(imagem, idioma).strip()
                 partes = [ocr]
                 if nativo_permitido:

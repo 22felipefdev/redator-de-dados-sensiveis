@@ -12,7 +12,9 @@ from ocr import (
     IDIOMA,
     PSM_DETECCAO,
     RESOLUCAO_DPI,
+    conferir_orcamento_rasterizacao,
     configuracao_tesseract,
+    rasterizar_pagina,
     texto_nativo_permitido,
     verificar_tamanho_pagina,
 )
@@ -757,13 +759,14 @@ def censurar_pdf(conteudo: bytes, texto: str, itens: list[dict]) -> bytes:
     ):
         encontrados = [False] * len(alvos)
         textos_verificacao = []
+        # Mesmo orçamento de extrair_texto: rejeita com geometria só, antes
+        # de rasterizar/OCR qualquer página desta via também.
+        conferir_orcamento_rasterizacao(origem_pdf.pages)
 
         for indice, pagina in enumerate(origem_pdf.pages):
             verificar_prazo()
             verificar_tamanho_pagina(pagina, indice + 1)
-            imagem = (
-                pagina.to_image(resolution=RESOLUCAO_DPI).original.convert("RGB")
-            )
+            imagem = rasterizar_pagina(pagina).convert("RGB")
             # C1: sem opt-in, a página é tratada como imagem e o nativo não
             # entra nem como caixa, nem como fonte de verificação.
             texto_nativo = (pagina.extract_text() or "") if nativo_permitido else ""

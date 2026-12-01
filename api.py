@@ -42,6 +42,7 @@ from dominios import DOMINIOS, dominio_de
 from ocr import (
     EXTENSOES_IMAGEM,
     EXTENSOES_TEXTO,
+    OrcamentoRasterExcedidoError,
     TextoGrandeDemaisError,
     decodificar_texto,
     extrair_texto,
@@ -672,7 +673,7 @@ def analisar(
                 }
     except prazo.LimiteDeTempoError:
         raise
-    except TextoGrandeDemaisError as erro:
+    except (TextoGrandeDemaisError, OrcamentoRasterExcedidoError) as erro:
         raise HTTPException(413, str(erro)) from None
     except Exception:
         # Detalhes ficam no servidor; o cliente não recebe caminhos nem versões.
@@ -937,7 +938,7 @@ def censurar(
                 extensao_saida = ".pdf"
     except prazo.LimiteDeTempoError:
         raise
-    except TextoGrandeDemaisError as erro:
+    except (TextoGrandeDemaisError, OrcamentoRasterExcedidoError) as erro:
         raise HTTPException(413, str(erro)) from None
     except CensuraNaoVerificadaError:
         raise HTTPException(

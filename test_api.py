@@ -1254,6 +1254,93 @@ class TesteOcrLimites(unittest.TestCase):
         self.assertIn(str(ocr.MAX_PIXELS_PAGINA), str(contexto.exception))
         pagina_falsa.to_image.assert_not_called()
 
+    def test_orcamento_agregado_rejeita_antes_do_primeiro_raster(self):
+        # Cada página passa no teto individual, mas a soma das três estoura
+        # o orçamento do documento: a rejeição vem antes de qualquer raster.
+        from unittest.mock import MagicMock
+
+        pagina_falsa = MagicMock()
+        pagina_falsa.width = 612  # carta: ~8,4 Mpx a 300 DPI (abaixo do teto)
+        pagina_falsa.height = 792
+        pagina_falsa.extract_text.return_value = None
+        pagina_falsa.images = []
+        pagina_falsa.to_image.return_value.original = Image.new(
+            "RGB", (100, 100), "white"
+        )
+
+        pdf_falso = MagicMock()
+        pdf_falso.__enter__.return_value = pdf_falso
+        pdf_falso.pages = [pagina_falsa] * 3
+        pdf_falso.__len__.return_value = 3
+
+        with (
+            patch.object(pdfplumber, "open", return_value=pdf_falso),
+            patch.object(ocr, "MAX_PIXELS_DOCUMENTO", 10_000_000, create=True),
+            patch.object(ocr, "_ocr_imagem", return_value=""),
+        ):
+            with self.assertRaises(ValueError) as contexto:
+                ocr.extrair_texto("qualquer.pdf")
+            self.assertIn(str(ocr.MAX_PIXELS_DOCUMENTO), str(contexto.exception))
+        pagina_falsa.to_image.assert_not_called()
+
+    def test_analise_rejeita_documento_acima_do_orcamento_com_413(self):
+        # O cliente precisa de 413 (arquivo grande demais), não de 500.
+        with patch.object(ocr, "MAX_PIXELS_DOCUMENTO", 1_000_000, create=True):
+            resposta = cliente.post(
+                "/api/analisar",
+                files={
+                    "arquivo": (
+                        "orcamento.pdf",
+                        pdf_texto(*["Página de teste."] * 5),
+                        "application/pdf",
+                    )
+                },
+            )
+        self.assertEqual(resposta.status_code, 413)
+        self.assertIn("pixels", resposta.json()["detail"])
+
+    def test_rasterizacao_do_pdf_fica_sob_a_trava_do_pdfium(self):
+        # pdfium (pypdfium2) não é thread-safe: sem a trava, duas requisições
+        # com OCR_CONCORRENCIA=2 corrompem a memória do processo (double
+        # free/segfault reproduzido no benchmark do item 4).
+        from unittest.mock import MagicMock
+
+        observado = {}
+        pagina_falsa = MagicMock()
+
+        def to_image(**argumentos):
+            observado["travado"] = ocr._trava_rasterizacao.locked()
+            resultado = MagicMock()
+            resultado.original = Image.new("RGB", (10, 10), "white")
+            return resultado
+
+        pagina_falsa.to_image.side_effect = to_image
+        imagem = ocr.rasterizar_pagina(pagina_falsa)
+        self.assertTrue(observado["travado"], "to_image rodou sem a trava")
+        self.assertEqual(imagem.size, (10, 10))
+
+    def test_rasterizacao_concorrente_termina_sem_corromper_o_processo(self):
+        # Cenário de OCR_CONCORRENCIA=2 ampliado: quatro fios rasterizando ao
+        # mesmo tempo. Com a trava todas terminam; sem ela o pdfium derruba o
+        # processo com segfault (falha registrada no benchmark do item 4).
+        pdf = pdf_texto("CPF: 123.456.789-09", "segunda página")
+        erros = []
+
+        def rasterizar():
+            try:
+                with pdfplumber.open(io.BytesIO(pdf)) as documento:
+                    for pagina in documento.pages:
+                        ocr.rasterizar_pagina(pagina)
+            except Exception as erro:  # noqa: BLE001 - o teste quer todos
+                erros.append(erro)
+
+        fios = [threading.Thread(target=rasterizar) for _ in range(4)]
+        for fio in fios:
+            fio.start()
+        for fio in fios:
+            fio.join()
+        self.assertEqual(erros, [])
+
     def _itens_manter(self, quantidade: int) -> str:
         # Perfil interno com todos os níveis em "manter": chega ao caminho
         # "sem itens selecionados" sem precisar censurar de fato.
@@ -2927,6 +3014,21 @@ class TesteVerificacaoDePaginaEscaneada(unittest.TestCase):
         with patch.object(censura, "_palavras_ocr", side_effect=palavras):
             with self.assertRaises(censura.CensuraNaoVerificadaError):
                 censura.censurar_pdf(self.pdf, self.texto, self.itens)
+
+    def test_orcamento_agregado_tambem_barra_a_censura(self):
+        # Mesmo orçamento vale em censurar_pdf: rejeição antes do raster,
+        # sem gastar CPU nem depender de extrair_texto ter rodado antes.
+        with patch.object(ocr, "MAX_PIXELS_DOCUMENTO", 1_000_000, create=True):
+            with patch.object(
+                censura,
+                "_palavras_ocr",
+                side_effect=AssertionError("OCR antes do orçamento"),
+            ):
+                with self.assertRaises(ValueError) as contexto:
+                    censura.censurar_pdf(self.pdf, self.texto, self.itens)
+                self.assertIn(
+                    str(ocr.MAX_PIXELS_DOCUMENTO), str(contexto.exception)
+                )
 
     def test_pagina_copiada_sem_palavras_do_ocr_falha_fechada(self):
         # OCR cego de verdade: sem caixas e sem texto de verificação na página 2.
