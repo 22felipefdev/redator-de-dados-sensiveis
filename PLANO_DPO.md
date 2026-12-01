@@ -97,7 +97,7 @@ Esta tabela é proposta técnica, não política aprovada. O prazo de apagamento
 
 > A auditoria do Copilot classificou a sanitização de PDF como **CRÍTICO**: a redação visual/renderização por página não prova que metadados, anexos ou objetos ocultos foram removidos. C9/C10 passam a ser tratadas como bloqueantes antes de qualquer uso empresarial.
 
-**Status atual:** C1 e C2 implementados — OCR obrigatório por página com texto nativo apenas por `PDF_TEXTO_NATIVO=1`, inclusive na censura, e parâmetros de OCR fixados em `config/ocr.json`; C3/C6/C7 parcialmente atendidos; C4/C5/C8/C9/C10/C11/C12 pendentes. Item 21 já entrega base importante para C3/C7. CEP/CNH/título/PIS-NIS e NER já entregues em C6. A saída de páginas sem alvo ainda preserva texto nativo — a rasterização integral da saída fica para C9/C10.
+**Status atual:** C1 e C2 implementados — OCR obrigatório por página com texto nativo apenas por `PDF_TEXTO_NATIVO=1`, inclusive na censura, e parâmetros de OCR fixados em `config/ocr.json`; C3 concluído — a verificação por página falha fechada está mantida pelas classes `TesteOcorrenciasPorPagina` e `TesteVerificacaoDePaginaEscaneada`, verdes no gate; C6/C7 parcialmente atendidos; C4/C5/C8/C9/C10/C11/C12 pendentes. O item 21 entrega a base de C3 e parte de C7. CEP/CNH/título/PIS-NIS e NER já entregues em C6. A saída de páginas sem alvo ainda preserva texto nativo — a rasterização integral da saída fica para C9/C10.
 
 ---
 
