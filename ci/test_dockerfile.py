@@ -76,6 +76,13 @@ class TesteImagemDaApi(unittest.TestCase):
             with self.subTest(modulo=nome):
                 self.assertIn(f"./{nome}.py:/app/{nome}.py:ro", conteudo)
 
+    def test_configuracao_do_ocr_entra_na_imagem_e_no_volume(self):
+        """C2: o arquivo versionado de parâmetros precisa chegar ao container."""
+        dockerfile = (RAIZ / "Dockerfile").read_text(encoding="utf-8")
+        self.assertIn("config/ocr.json", dockerfile)
+        compose = (RAIZ / "docker-compose.yml").read_text(encoding="utf-8")
+        self.assertIn("./config:/app/config:ro", compose)
+
 
 class TesteComposeDeProducao(unittest.TestCase):
     def test_api_nao_e_publicada_no_host(self):

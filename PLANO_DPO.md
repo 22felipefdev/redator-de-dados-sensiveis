@@ -83,7 +83,7 @@ Esta tabela é proposta técnica, não política aprovada. O prazo de apagamento
 | # | Ação | Critério de aceite | Evidência entregue |
 | --- | --- | --- | --- |
 | C1 | Formalizar **modo “scaneado primeiro”** | Todo PDF de entrada é tratado como imagem de página por padrão; texto nativo só entra se regra explícita permitir | `PDF_TEXTO_NATIVO=0` fixo no compose (com guarda no CI); `ocr.extrair_texto` rasteriza e roda OCR em toda página; `censura.censurar_pdf` ignora nativo sem opt-in; testes de PDF nativo com e sem a regra |
-| C2 | Fixar parâmetros de OCR (idioma `por`, DPI alvo, pré-processamento, timeout por página) | Mesmo PDF escaneado gera mesma saída em execuções repetidas no mesmo ambiente | Teste de repetibilidade + arquivo de configuração versionado |
+| C2 | Fixar parâmetros de OCR (idioma `por`, DPI alvo, pré-processamento, timeout por página) | Mesmo PDF escaneado gera mesma saída em execuções repetidas no mesmo ambiente | Arquivo versionado `config/ocr.json` como fonte única em `ocr.py` (com `ocr_posicoes.py` e `censura.py` importando dele), teste de repetibilidade (mesmo PDF, duas extrações idênticas) e guarda do COPY/mount no CI |
 | C3 | Manter **verificação por página** | Toda ocorrência detectada em uma página precisa de caixa/OCR correspondente ou é sinalizada/falha fechada | Testes `TesteOcorrenciasPorPagina` e `TesteVerificacaoDePaginaEscaneada` |
 | C4 | Política de ambiguidade | Tipo crítico sem caixa confiável não é aprovado automaticamente; vai para revisão ou bloqueia a saída | Matriz de decisão aprovada + teste de falha fechada |
 | C5 | Pós-processamento controlado | Correções de OCR documentadas, versionadas e limitadas a padrões conhecidos; nada “adivinha” dado ausente | Lista de regras + testes de regressão |
@@ -97,7 +97,7 @@ Esta tabela é proposta técnica, não política aprovada. O prazo de apagamento
 
 > A auditoria do Copilot classificou a sanitização de PDF como **CRÍTICO**: a redação visual/renderização por página não prova que metadados, anexos ou objetos ocultos foram removidos. C9/C10 passam a ser tratadas como bloqueantes antes de qualquer uso empresarial.
 
-**Status atual:** C1 implementado com OCR obrigatório por página e texto nativo apenas por `PDF_TEXTO_NATIVO=1`, inclusive na censura; C3/C6/C7 parcialmente atendidos; C2/C4/C5/C8/C9/C10/C11/C12 pendentes. Item 21 já entrega base importante para C3/C7. CEP/CNH/título/PIS-NIS e NER já entregues em C6. A saída de páginas sem alvo ainda preserva texto nativo — a rasterização integral da saída fica para C9/C10.
+**Status atual:** C1 e C2 implementados — OCR obrigatório por página com texto nativo apenas por `PDF_TEXTO_NATIVO=1`, inclusive na censura, e parâmetros de OCR fixados em `config/ocr.json`; C3/C6/C7 parcialmente atendidos; C4/C5/C8/C9/C10/C11/C12 pendentes. Item 21 já entrega base importante para C3/C7. CEP/CNH/título/PIS-NIS e NER já entregues em C6. A saída de páginas sem alvo ainda preserva texto nativo — a rasterização integral da saída fica para C9/C10.
 
 ---
 

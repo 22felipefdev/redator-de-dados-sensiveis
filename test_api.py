@@ -793,6 +793,76 @@ class TesteExtracaoDeTexto(unittest.TestCase):
         self.assertIn("529.982.247-25", texto)
 
 
+class TesteParametrosFixosDeOcr(unittest.TestCase):
+    """C2: os parâmetros de OCR vêm de um arquivo de configuração versionado."""
+
+    def test_configuracao_versionada_e_fonte_unica_dos_parametros(self):
+        configuracao = ocr.carregar_configuracao()
+        self.assertEqual(configuracao["versao"], "1.0.0")
+        self.assertEqual(ocr.IDIOMA, configuracao["idioma"])
+        self.assertEqual(ocr.RESOLUCAO_DPI, configuracao["dpi_alvo"])
+        self.assertEqual(ocr.TIMEOUT_PAGINA, configuracao["timeout_pagina_s"])
+        self.assertEqual(ocr.OEM, configuracao["oem"])
+        self.assertEqual(ocr.PSM_DETECCAO, configuracao["psm_deteccao"])
+        self.assertEqual(ocr.PSM_CANDIDATOS, tuple(configuracao["psm_candidatos"]))
+        self.assertEqual(
+            ocr.PREPROCESSAMENTO, configuracao["preprocessamento"]
+        )
+
+    def test_configuracao_de_tesseract_e_gerada_a_partir_do_arquivo(self):
+        self.assertEqual(
+            ocr.configuracao_tesseract(ocr.PSM_DETECCAO),
+            f"--oem {ocr.OEM} --psm {ocr.PSM_DETECCAO}",
+        )
+
+    def test_preprocessamento_depende_da_configuracao(self):
+        imagem = Image.new("RGB", (40, 40), "white")
+        com_borda = ocr._preparar_imagem(imagem)
+        outra_borda = dict(ocr.PREPROCESSAMENTO, borda_px=0)
+        with patch.object(ocr, "PREPROCESSAMENTO", outra_borda):
+            sem_borda = ocr._preparar_imagem(imagem)
+        self.assertGreater(com_borda.size[0], sem_borda.size[0])
+        self.assertGreater(com_borda.size[1], sem_borda.size[1])
+
+    def test_censura_repassa_idioma_e_psm_da_configuracao(self):
+        vazio = {"text": [], "left": [], "top": [], "width": [], "height": []}
+        with patch.object(censura, "chamar_tesseract", return_value=vazio) as chamada:
+            censura._palavras_ocr(Image.new("RGB", (4, 4), "white"))
+        self.assertEqual(chamada.call_args.kwargs["lang"], ocr.IDIOMA)
+        self.assertEqual(
+            chamada.call_args.kwargs["config"],
+            ocr.configuracao_tesseract(ocr.PSM_DETECCAO),
+        )
+
+    def test_posicoes_de_imagem_usam_a_mesma_configuracao(self):
+        self.assertEqual(ocr_posicoes.IDIOMA, ocr.IDIOMA)
+        self.assertEqual(ocr_posicoes.BORDA, ocr.BORDA)
+        self.assertEqual(ocr_posicoes.LADO_MINIMO, ocr.LADO_MINIMO)
+        self.assertEqual(ocr_posicoes.PSM_CANDIDATOS, ocr.PSM_CANDIDATOS)
+        self.assertEqual(
+            ocr_posicoes.TIMEOUT,
+            float(os.getenv("OCR_TIMEOUT", str(ocr.TIMEOUT_PAGINA))),
+        )
+
+    def test_mesmo_pdf_escaneado_gera_a_mesma_saida(self):
+        try:
+            idiomas = pytesseract.get_languages(config="")
+        except Exception:
+            raise unittest.SkipTest("Tesseract indisponivel neste ambiente")
+        if ocr.IDIOMA not in idiomas:
+            raise unittest.SkipTest("Idioma do Tesseract nao instalado")
+
+        with Image.open(io.BytesIO(imagem_com_cpf("529.982.247-25"))) as imagem:
+            conteudo = pdf_imagem(imagem.copy(), 500, 120)
+        with tempfile.TemporaryDirectory() as diretorio:
+            caminho = Path(diretorio) / "documento.pdf"
+            caminho.write_bytes(conteudo)
+            primeira = ocr.extrair_texto(caminho, idioma=ocr.IDIOMA)
+            segunda = ocr.extrair_texto(caminho, idioma=ocr.IDIOMA)
+        self.assertTrue(primeira.strip())
+        self.assertEqual(primeira, segunda)
+
+
 class ClienteIaFalso:
     """Substitui o cliente do provedor e guarda as mensagens enviadas."""
 

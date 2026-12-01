@@ -9,15 +9,21 @@ import os
 import pytesseract
 from PIL import Image, ImageOps
 
-from ocr import _preparar_imagem
+from ocr import (
+    BORDA,
+    ESCALA_MAXIMA,
+    IDIOMA,
+    LADO_MINIMO,
+    PSM_CANDIDATOS,
+    TIMEOUT_PAGINA,
+    _preparar_imagem,
+    configuracao_tesseract,
+)
 from prazo import chamar_tesseract, verificar as verificar_prazo
 
-BORDA = 12
-LADO_MINIMO = 1800
-IDIOMA = "por"
 # Imagens absurdamente grandes travariam o worker antes mesmo do OCR.
 MAX_PIXELS = 25_000_000
-TIMEOUT = float(os.getenv("OCR_TIMEOUT", "60"))
+TIMEOUT = float(os.getenv("OCR_TIMEOUT", str(TIMEOUT_PAGINA)))
 
 
 def _palavras_de(dados, escala):
@@ -105,16 +111,16 @@ def analisar_imagem(caminho):
     # coordenadas da imagem que o navegador mostra.
     escala = 1.0
     if max(largura, altura) < LADO_MINIMO:
-        escala = min(2.0, LADO_MINIMO / max(largura, altura))
+        escala = min(ESCALA_MAXIMA, LADO_MINIMO / max(largura, altura))
 
     candidatos = []
-    for psm in (3, 11):
+    for psm in PSM_CANDIDATOS:
         verificar_prazo()
         dados = chamar_tesseract(
             pytesseract.image_to_data,
             preparada,
             lang=IDIOMA,
-            config=f"--oem 3 --psm {psm}",
+            config=configuracao_tesseract(psm),
             output_type=pytesseract.Output.DICT,
             limite=TIMEOUT,
         )

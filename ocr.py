@@ -1,5 +1,7 @@
 """Extração de texto de documentos e OCR para PDFs digitalizados/imagens."""
+import json
 import os
+from functools import lru_cache
 from pathlib import Path
 
 from prazo import (
@@ -8,10 +10,41 @@ from prazo import (
     verificar as verificar_prazo,
 )
 
-# Resolução usada para rasterizar PDFs e medir o teto de pixels.
-RESOLUCAO_DPI = 300
+# C2: arquivo versionado com os parâmetros do OCR. É o único lugar onde
+# idioma, DPI alvo, timeout por página e pré-processamento são definidos;
+# mudar um deles é mudar este arquivo, com diff revisável no git.
+CAMINHO_CONFIGURACAO = Path(__file__).with_name("config") / "ocr.json"
+
+
+@lru_cache(maxsize=1)
+def carregar_configuracao() -> dict:
+    """Lê os parâmetros versionados uma vez por processo."""
+    if not CAMINHO_CONFIGURACAO.is_file():
+        raise RuntimeError(
+            "Não encontrei config/ocr.json com os parâmetros do OCR."
+        )
+    return json.loads(CAMINHO_CONFIGURACAO.read_text(encoding="utf-8"))
+
+
+_CONFIGURACAO = carregar_configuracao()
+# Idioma do Tesseract, DPI de rasterização e prazo por página.
+IDIOMA = _CONFIGURACAO["idioma"]
+RESOLUCAO_DPI = int(_CONFIGURACAO["dpi_alvo"])
+TIMEOUT_PAGINA = float(_CONFIGURACAO["timeout_pagina_s"])
+# Passe de segmentação usado para caixas e verificação; os candidatos são
+# as tentativas do modo de extração, escolhidas por confiança média.
+OEM = int(_CONFIGURACAO["oem"])
+PSM_DETECCAO = int(_CONFIGURACAO["psm_deteccao"])
+PSM_CANDIDATOS = tuple(int(psm) for psm in _CONFIGURACAO["psm_candidatos"])
+PREPROCESSAMENTO = dict(_CONFIGURACAO["preprocessamento"])
+# Derivados para quem só precisa do valor (ocr_posicoes, censura).
+BORDA = int(PREPROCESSAMENTO["borda_px"])
+LADO_MINIMO = int(PREPROCESSAMENTO["lado_minimo_px"])
+ESCALA_MAXIMA = float(PREPROCESSAMENTO["escala_maxima"])
+
 # Teto de páginas rasterizadas por PDF (evita OCR em documentos gigantes).
 MAX_PAGINAS_OCR = max(1, int(os.getenv("MAX_PAGINAS_OCR", "50")))
+
 # Teto de pixels RASTERIZADOS por página, não de pontos: uma página de
 # 3464x3464 pt passaria no teto antigo e viraria ~208 Mpx a 300 DPI.
 MAX_PIXELS_PAGINA = max(
@@ -22,6 +55,11 @@ MAX_PIXELS_PAGINA = max(
 MAX_CARACTERES_TEXTO = max(
     1, int(os.getenv("MAX_CARACTERES_TEXTO", "900000"))
 )
+
+
+def configuracao_tesseract(psm: int) -> str:
+    """Flags do Tesseract montadas a partir do arquivo versionado."""
+    return f"--oem {OEM} --psm {psm}"
 
 
 class TextoGrandeDemaisError(ValueError):
@@ -57,24 +95,32 @@ def verificar_tamanho_pagina(pagina, numero: int) -> None:
 
 
 def _preparar_imagem(imagem):
-    """Corrige orientação EXIF e melhora tamanho/contraste sem dependências extras."""
+    """Corrige orientação EXIF e melhora tamanho/contraste.
+
+    Todos os valores vêm de `PREPROCESSAMENTO`, que é lido do arquivo
+    versionado: a mesma imagem prepara do mesmo jeito em qualquer execução.
+    """
     from PIL import Image, ImageEnhance, ImageOps
 
+    config = PREPROCESSAMENTO
     imagem = ImageOps.exif_transpose(imagem)
     imagem = ImageOps.grayscale(imagem)
 
     # Fotos pequenas costumam perder detalhes de caracteres como 1 e 4.
     largura, altura = imagem.size
-    if max(largura, altura) < 1800:
-        escala = min(2.0, 1800 / max(largura, altura))
+    lado_minimo = int(config["lado_minimo_px"])
+    if max(largura, altura) < lado_minimo:
+        escala = min(
+            float(config["escala_maxima"]), lado_minimo / max(largura, altura)
+        )
         imagem = imagem.resize(
             (round(largura * escala), round(altura * escala)), Image.Resampling.LANCZOS
         )
 
-    imagem = ImageOps.autocontrast(imagem, cutoff=1)
-    imagem = ImageEnhance.Sharpness(imagem).enhance(1.3)
+    imagem = ImageOps.autocontrast(imagem, cutoff=config["corte_autocontrast"])
+    imagem = ImageEnhance.Sharpness(imagem).enhance(config["nitidez"])
     # Uma borda clara ajuda quando o documento foi fotografado ou recortado rente.
-    return ImageOps.expand(imagem, border=12, fill="white")
+    return ImageOps.expand(imagem, border=int(config["borda_px"]), fill="white")
 
 
 EXTENSOES_TEXTO = {".txt", ".csv", ".json", ".log", ".py"}
@@ -100,13 +146,15 @@ def texto_nativo_permitido() -> bool:
     return os.getenv("PDF_TEXTO_NATIVO", "0") == "1"
 
 
-def _ocr_imagem(imagem, idioma="por"):
+def _ocr_imagem(imagem, idioma=None):
     """Executa Tesseract. TESSERACT_CMD pode apontar para tesseract.exe no Windows.
 
     O texto é derivado do próprio `image_to_data` (metade das chamadas do
     Tesseract: 2 por imagem em vez de 4). Cada chamada tem `timeout=` para
-    evitar que um documento travado prenda o worker para sempre.
+    evitar que um documento travado prenda o worker para sempre. Idioma,
+    OEM e PSM vêm de config/ocr.json.
     """
+    idioma = IDIOMA if idioma is None else idioma
     try:
         import pytesseract
     except ImportError as erro:
@@ -123,13 +171,13 @@ def _ocr_imagem(imagem, idioma="por"):
     # (TEMPO_TOTAL_OCR), compartilhado por prazo.chamar_tesseract.
     try:
         candidatos = []
-        for psm in (3, 11):
+        for psm in PSM_CANDIDATOS:
             verificar_prazo()
             dados = chamar_tesseract(
                 pytesseract.image_to_data,
                 imagem,
                 lang=idioma,
-                config=f"--oem 3 --psm {psm}",
+                config=configuracao_tesseract(psm),
                 output_type=pytesseract.Output.DICT,
             )
             palavras = [
@@ -183,8 +231,9 @@ def _ocr_imagem(imagem, idioma="por"):
         ) from erro
 
 
-def extrair_texto(caminho, idioma="por"):
+def extrair_texto(caminho, idioma=None):
     """Lê PDFs como imagens; o texto nativo entra só com regra explícita (C1)."""
+    idioma = IDIOMA if idioma is None else idioma
     arquivo = Path(caminho)
     extensao = arquivo.suffix.lower()
 

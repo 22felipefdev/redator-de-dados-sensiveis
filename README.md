@@ -221,6 +221,7 @@ Todo PDF é tratado como imagem de página: cada página é rasterizada e lida p
 
 O OCR do Tesseract é protegido contra documentos grandes ou travados:
 
+- `config/ocr.json` é o **arquivo de configuração versionado** do OCR (C2): idioma (`por`), DPI alvo (`300`), timeout por página (`60` s), OEM/PSM e todo o pré-processamento (escala, contraste, nitidez e borda). `ocr.py` é a fonte única desses valores; `ocr_posicoes.py` e `censura.py` importam de lá, e `ocr.configuracao_tesseract(psm)` monta as flags. Mudar um parâmetro é mudar o arquivo, com diff revisável — e o mesmo PDF escaneado gera a mesma saída em execuções repetidas no mesmo ambiente.
 - `TESSERACT_TIMEOUT` (padrão: `30` s) — prazo duro para **cada** chamada ao Tesseract; vale para extração, posições e censura. `OCR_TIMEOUT` (padrão: `60` s) continua como teto por chamada no OCR de imagens, sempre limitado pelo tempo restante.
 - `TEMPO_TOTAL_OCR` (padrão: `60` s) — prazo total da requisição, contado desde o início (inclusive a espera no semáforo) e compartilhado por todas as chamadas. Esgotado, a API devolve `408` antes do abort de `90` s do navegador; um scan longo não fica preso segurando um slot.
 - `MAX_PAGINAS_OCR` (padrão: `50`) — PDFs com mais páginas são rejeitados antes do OCR.

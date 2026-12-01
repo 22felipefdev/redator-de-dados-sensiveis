@@ -9,7 +9,10 @@ from PIL import Image, ImageDraw, ImageFont, ImageOps
 
 from detector import identificar_dados_sensiveis
 from ocr import (
+    IDIOMA,
+    PSM_DETECCAO,
     RESOLUCAO_DPI,
+    configuracao_tesseract,
     texto_nativo_permitido,
     verificar_tamanho_pagina,
 )
@@ -118,8 +121,8 @@ def _palavras_ocr(imagem: Image.Image) -> list[dict]:
     dados = chamar_tesseract(
         pytesseract.image_to_data,
         imagem,
-        lang="por",
-        config="--oem 3 --psm 11",
+        lang=IDIOMA,
+        config=configuracao_tesseract(PSM_DETECCAO),
         output_type=pytesseract.Output.DICT,
     )
     palavras = []
@@ -201,8 +204,8 @@ def _verificar_raster(
     texto = chamar_tesseract(
         pytesseract.image_to_string,
         imagem,
-        lang="por",
-        config="--oem 3 --psm 11",
+        lang=IDIOMA,
+        config=configuracao_tesseract(PSM_DETECCAO),
     )
     if _sobrou(texto, alvos, literais):
         raise CensuraNaoVerificadaError(
@@ -726,8 +729,8 @@ def censurar_pdf(conteudo: bytes, texto: str, itens: list[dict]) -> bytes:
                     texto_pagina += "\n" + chamar_tesseract(
                         pytesseract.image_to_string,
                         imagem,
-                        lang="por",
-                        config="--oem 3 --psm 11",
+                        lang=IDIOMA,
+                        config=configuracao_tesseract(PSM_DETECCAO),
                     )
                 textos_verificacao.append(texto_pagina)
                 saida.pages.append(origem.pages[indice])
@@ -742,8 +745,8 @@ def censurar_pdf(conteudo: bytes, texto: str, itens: list[dict]) -> bytes:
                 chamar_tesseract(
                     pytesseract.image_to_string,
                     imagem,
-                    lang="por",
-                    config="--oem 3 --psm 11",
+                    lang=IDIOMA,
+                    config=configuracao_tesseract(PSM_DETECCAO),
                 )
             )
             _inserir_raster(saida, imagem)

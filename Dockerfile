@@ -22,6 +22,7 @@ COPY api.py auditoria.py censura.py conhecimento_lgpd.py detector.py dominios.py
      ia_contexto.py ocr.py ocr_posicoes.py perfis.py prazo.py presidio_detector.py \
      regex_parser.py test_api.py ./
 COPY knowledge/lgpd.json ./knowledge/lgpd.json
+COPY config/ocr.json ./config/ocr.json
 
 RUN chown -R appuser:appuser /app
 USER appuser

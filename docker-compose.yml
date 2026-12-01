@@ -37,6 +37,7 @@ services:
       - ./auditoria.py:/app/auditoria.py:ro
       - ./censura.py:/app/censura.py:ro
       - ./conhecimento_lgpd.py:/app/conhecimento_lgpd.py:ro
+      - ./config:/app/config:ro
       - ./knowledge:/app/knowledge:ro
       - ./detector.py:/app/detector.py:ro
       - ./dominios.py:/app/dominios.py:ro
