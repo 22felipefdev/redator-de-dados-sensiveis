@@ -5,10 +5,12 @@ não de administrador: quem consulta a trilha fala com a API pela rede
 interna. Aqui a rota `/api/auditoria` precisa sumir do proxy e as demais
 precisam continuar chegando ao backend.
 """
+import os
 import re
 import shutil
 import socket
 import ssl
+import stat
 import subprocess
 import tempfile
 import time
@@ -111,6 +113,18 @@ def _certificado(diretorio: Path) -> tuple[Path, Path]:
     return cadeia, chaveiro
 
 
+def _diretorio_de_certs() -> Path:
+    """Pasta temporária montada em `/etc/nginx/certs` durante o teste.
+
+    O `tempfile.mkdtemp` cria a pasta em `0700` no Linux; o proxy
+    unprivileged roda como uid 101 e precisa atravessar a pasta para ler
+    os `.pem`, senão o nginx sai com `Permission denied` antes de escutar.
+    """
+    diretorio = Path(tempfile.mkdtemp(prefix="teste-nginx-"))
+    os.chmod(diretorio, 0o755)
+    return diretorio
+
+
 class TesteConfiguracaoDoProxy(unittest.TestCase):
     """A rota de auditoria não pode ser alcançada pelo proxy público."""
 
@@ -171,6 +185,44 @@ class TesteDestinoDoRedirect(unittest.TestCase):
         )
 
 
+class TestePermissaoDaPastaDeCerts(unittest.TestCase):
+    """O nginx unprivileged (uid 101) precisa atravessar a pasta de certs.
+
+    No Linux o `tempfile.mkdtemp` cria a pasta em `0700`; montada como
+    volume em `/etc/nginx/certs`, o processo do proxy não consegue ler
+    `fullchain.pem` e sai com `Permission denied` antes de escutar — foi
+    a causa das falhas de requisição real que só apareciam no CI.
+    """
+
+    def test_pasta_temporaria_fica_transitavel(self):
+        """A pasta precisa permitir que outros usuários atravessem e leiam."""
+        if os.name != "posix":
+            self.skipTest("no Windows as permissões do disco são sintéticas")
+        diretorio = _diretorio_de_certs()
+        self.addCleanup(lambda: _remover(diretorio))
+        modo = stat.S_IMODE(os.stat(diretorio).st_mode)
+        self.assertEqual(
+            modo,
+            0o755,
+            f"a pasta de certs ficou em {oct(modo)} e o uid 101 não atravessa",
+        )
+
+    def test_subir_usa_a_pasta_aberta_para_o_container(self):
+        """O montador de teste não pode recriar a pasta com mkdtemp direto."""
+        fonte = Path(__file__).read_text(encoding="utf-8")
+        corpo = re.search(r"def _subir\(self.*?(?=\n    def |\ndef )", fonte, re.S)
+        self.assertIsNotNone(corpo, "método _subir não encontrado")
+        self.assertIn("_diretorio_de_certs()", corpo.group(0))
+        # A agulha é montada para o próprio teste não contar no resultado:
+        # só a chamada com parêntese interessa — docstring não é chamada.
+        agulha = "tempfile" + ".mkdtemp("
+        self.assertEqual(
+            fonte.count(agulha),
+            1,
+            "o mkdtemp deve ser chamado só pelo helper de permissão",
+        )
+
+
 class TesteRequisicaoRealNoProxy(unittest.TestCase):
     """Requisição de verdade contra o Nginx de produção."""
 
@@ -207,7 +259,7 @@ class TesteRequisicaoRealNoProxy(unittest.TestCase):
         `porta_https` é o sufixo `${PORTA_HTTPS}` que o entrypoint calcula a
         partir de `HTTPS_PORT`: vazio para 443, `:8443` para outra porta.
         """
-        temporario = Path(tempfile.mkdtemp(prefix="teste-nginx-"))
+        temporario = _diretorio_de_certs()
         self.addCleanup(lambda: _remover(temporario))
         cadeia, _ = _certificado(temporario)
 
