@@ -166,7 +166,7 @@ O modo `live` **não** entra no gate do CI, que precisa continuar determinístic
 | `GET /api/saude` | verificação de vida (`{"status":"ok"}`) |
 | `POST /api/analisar` | upload multipart em `arquivo`; resposta `AnaliseResponse` (detecção) |
 | `POST /api/censurar` | upload multipart + `itens` + `perfil` + `niveis`; aplica a redação real e irreversível no servidor e devolve `X-Correlation-Id` |
-| `GET /api/auditoria?limite=100` | consulta da trilha somente com token do perfil `auditar`; devolve `eventos`, `integro`, `total` e `primeiro_seq` |
+| `GET /api/auditoria?limite=100` | consulta da trilha somente com token do perfil `auditar`; devolve `eventos`, `integro`, `total` e `primeiro_seq`. **Não é alcançável pelo proxy público**: o Nginx responde `404` nessa rota, então a consulta usa a API pela rede interna |
 
 Limites de `POST /api/censurar` (configuráveis por ambiente):
 - `MAX_ITENS_CENSURA` — máximo de itens por requisição (padrão: `500`).
@@ -248,6 +248,7 @@ O OCR do Tesseract é protegido contra documentos grandes ou travados:
 - `.gitattributes` marca `.env*`, `.idea/` e `eval/` com `export-ignore`: mesmo que algum desses arquivos entre no índice, `git archive --format=zip` não os inclui no pacote compartilhado.
 - O `Content-Disposition` das respostas não usa o nome cru do cliente: caminhos, caracteres de controle, aspas e `;` são removidos, o nome é limitado e enviado como `filename=` ASCII mais `filename*=UTF-8''...` (RFC 5987).
 - O Nginx redireciona HTTP para HTTPS no próprio container (portas internas `8080`/`8443`), usa TLS 1.2/1.3 com certificados montados de `TLS_CERT_DIR`, envia HSTS, não anuncia a versão (`server_tokens off`), envia CSP, `nosniff`, `X-Frame-Options`, `Referrer-Policy` e `Permissions-Policy` com `always`, e limita requisições por IP (`api`: 10 r/s, burst 20; estáticos: 30 r/s, burst 60; excesso retorna `429`).
+- `GET /api/auditoria` **não passa pelo proxy público**: um `location = /api/auditoria` com `return 404` existe nos dois blocos de servidor (HTTP e HTTPS), antes de qualquer `proxy_pass`, então o token de serviço injetado nunca vira credencial de leitura da trilha. Quem consulta a trilha fala com a API pela rede interna, com o perfil `auditar`. O `404` esconde que a rota existe; as demais rotas seguem sendo roteadas normalmente. A cobertura está em `ci/test_nginx.py`, que sobe o Nginx de produção com um backend falso e faz requisição de verdade.
 
 ## Release
 

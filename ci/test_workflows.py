@@ -177,8 +177,14 @@ class TesteConfiguracaoDoProxy(unittest.TestCase):
         ):
             with self.subTest(zona=zona):
                 self.assertIn(zona, conteudo)
-        for trecho in ("location /api/ {", "location / {"):
-            inicio = conteudo.index(trecho)
+        # `location /` aparece duas vezes: o redirecionamento do servidor
+        # HTTP e o dos estáticos no servidor TLS. O que tem rate limit é o
+        # último; o primeiro só devolve 301.
+        blocos = {
+            "location /api/ {": conteudo.index("location /api/ {"),
+            "location / {": conteudo.rindex("location / {"),
+        }
+        for trecho, inicio in blocos.items():
             fim = conteudo.index("\n    }", inicio)
             with self.subTest(trecho=trecho):
                 self.assertIn("limit_req_status 429;", conteudo[inicio:fim])

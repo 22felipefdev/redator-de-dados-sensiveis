@@ -156,6 +156,15 @@ Esta tabela é proposta técnica, não política aprovada. O prazo de apagamento
 
 **Hoje:** há automação de release com imagens assinadas, SBOM e `docker-compose.release.yml` por digest; o que falta é fechar os gates de segurança, sanitização e evidências antes de criar a próxima tag.
 
+### Itens de endurecimento pedidos fora do ciclo
+
+| # | Item | Prioridade | Status |
+| --- | --- | --- | --- |
+| 1 | Fechar `GET /api/auditoria` no proxy público (bloqueio no Nginx ou rota administrativa com autenticação própria, sem confiar no token de serviço injetado) | Confidencialidade | **Concluído** — `location = /api/auditoria` com `404` nos dois blocos do Nginx; teste de requisição real em `ci/test_nginx.py` |
+| 2 | Corrigir o destino do redirect HTTPS (publicar TLS em `443:8443` e HTTP em `80:8080`, ou injetar a porta no template) | Bloqueador de deploy | Pendente |
+| 3 | Eliminar anexos associados de PDF: remover `/AF` e referências a arquivos embutidos de forma recursiva, rejeitando a saída se a pós-verificação achar anexo | Confidencialidade | Pendente |
+| 4 | Orçamento agregado de rasterização: somar os pixels estimados de todas as páginas e rejeitar antes do OCR ao ultrapassar o teto, com teto e concorrência dimensionados por benchmark de RAM | Proteção operacional | Pendente |
+
 ---
 
 ## 4. O que já pode ser entregue agora ao DPO
