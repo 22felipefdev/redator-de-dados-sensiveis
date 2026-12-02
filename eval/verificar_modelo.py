@@ -13,7 +13,6 @@ Exemplos:
 A chave vem de IA_API_KEY (ou OPENROUTER_API_KEY, para compatibilidade).
 """
 import argparse
-import os
 import sys
 import time
 from pathlib import Path

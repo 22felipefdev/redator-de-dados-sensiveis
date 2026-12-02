@@ -8,7 +8,6 @@ precisam continuar chegando ao backend.
 import os
 import re
 import shutil
-import socket
 import ssl
 import stat
 import subprocess

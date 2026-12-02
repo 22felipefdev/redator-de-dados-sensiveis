@@ -115,12 +115,5 @@
     "REGISTRO_PROFISSIONAL": ["art5-I", "art6-III"],
     "PLANO_SAUDE": ["art5-I", "art6-III"],
     "ESTADO_CIVIL": ["art5-I", "art6-III"]
-  },
-  "notas": {
-    "FILIACAO": "Aqui significa filiação familiar (nome dos pais), enquadrada como dado pessoal comum (art. 5º, I). Filiação sindical ou partidária é dado sensível (art. 5º, II) e deve usar as categorias SINDICATO ou POLITICA.",
-    "ORIENTACAO_SEXUAL": "Não é enumerada literalmente no art. 5º, II; a referência usa o § 1º do art. 11, que cobre tratamento que revele dado sensível e possa causar dano.",
-    "PLANEJAMENTO_FAMILIAR": "Ver artigo 'interpretacao-planejamento-familiar'. Nunca apresentar como texto literal da lei.",
-    "SEXO": "Campo civil 'Masculino'/'Feminino': dado pessoal comum (art. 5º, I). Identidade de gênero e orientação sexual devem usar SEXUALIDADE ou ORIENTACAO_SEXUAL, com referência de dado sensível.",
-    "PLANO_SAUDE": "Número de beneficiário/convênio é dado pessoal comum (art. 5º, I). Quando o contexto revelar condição de saúde, use SAUDE, que tem referência de dado sensível."
   }
 }

@@ -53,7 +53,7 @@ export async function analisarNaApi(
 }
 
 /** Item escolhido pelo cliente: o servidor reconfirma o dado no arquivo. */
-export interface ItemEscolhido {
+interface ItemEscolhido {
     dado: string;
     tipo: string;
     dominio?: Dominio;

@@ -2,7 +2,7 @@ import type { Caixa, Dado, Dominio, ItemApi, Trecho } from './types';
 
 // Comparação tolerante a pontuação, espaços e acentos: o backend devolve o
 // valor normalizado, enquanto o PDF/OCR traz o texto como está no documento.
-export function normalizar(texto: string): string {
+function normalizar(texto: string): string {
     return texto
         .normalize('NFD')
         .replace(/[\u0300-\u036f]/g, '')
@@ -58,7 +58,7 @@ function assinaturaDigitos(texto: string) {
     return { assinatura, mapa };
 }
 
-export interface IndicePagina {
+interface IndicePagina {
     pagina: number;
     texto: string;
     trechos: Trecho[];

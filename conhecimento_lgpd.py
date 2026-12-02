@@ -18,7 +18,7 @@ def carregar() -> dict:
     """Lê a base uma vez por processo; sem arquivo, devolve base vazia."""
     if not CAMINHO.is_file():
         logger.warning("Base de LGPD não encontrada em %s", CAMINHO)
-        return {"url": "", "artigos": [], "categorias": {}, "notas": {}}
+        return {"url": "", "artigos": [], "categorias": {}}
     return json.loads(CAMINHO.read_text(encoding="utf-8"))
 
 
@@ -42,8 +42,3 @@ def referencias(categoria: str) -> list[dict]:
             }
         )
     return resultado
-
-
-def nota(categoria: str) -> str:
-    """Nota de ressalva, por exemplo sobre interpretação doutrinária."""
-    return carregar().get("notas", {}).get(categoria, "")

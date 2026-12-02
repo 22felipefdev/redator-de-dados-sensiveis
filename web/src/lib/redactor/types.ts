@@ -1,6 +1,6 @@
 export type TipoArquivo = 'pdf' | 'imagem' | 'texto';
 export type ModoDeteccao = 'api' | 'local';
-export type OrigemDado = 'api' | 'contexto' | 'local' | 'manual';
+type OrigemDado = 'api' | 'contexto' | 'local' | 'manual';
 export type Dominio = 'pessoal' | 'sensivel' | 'financeiro' | 'comportamental';
 export type Nivel = 'manter' | 'mascarar' | 'remover';
 
@@ -34,7 +34,7 @@ export interface PaginaVisivel {
     altura: number;
 }
 
-export interface ReferenciaLgpd {
+interface ReferenciaLgpd {
     id: string;
     titulo: string;
     texto: string;
@@ -72,7 +72,7 @@ export interface ItemApi {
     referencias_lgpd?: ReferenciaLgpd[];
 }
 
-export interface Posicoes {
+interface Posicoes {
     largura: number;
     altura: number;
     palavras: Trecho[];
