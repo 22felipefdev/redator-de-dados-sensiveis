@@ -97,7 +97,7 @@ Esta tabela é proposta técnica, não política aprovada. O prazo de apagamento
 
 > A auditoria do Copilot classificou a sanitização de PDF como **CRÍTICO**: a redação visual/renderização por página não prova que metadados, anexos ou objetos ocultos foram removidos. C9/C10 passam a ser tratadas como bloqueantes antes de qualquer uso empresarial.
 
-**Status atual:** C1 e C2 implementados — OCR obrigatório por página com texto nativo apenas por `PDF_TEXTO_NATIVO=1`, inclusive na censura, e parâmetros de OCR fixados em `config/ocr.json`; C3 concluído — a verificação por página falha fechada está mantida pelas classes `TesteOcorrenciasPorPagina` e `TesteVerificacaoDePaginaEscaneada`, verdes no gate; C6/C7 parcialmente atendidos; C4/C5/C8/C9/C10/C11/C12 pendentes. O item 21 entrega a base de C3 e parte de C7. CEP/CNH/título/PIS-NIS e NER já entregues em C6. A saída de páginas sem alvo ainda preserva texto nativo — a rasterização integral da saída fica para C9/C10.
+**Status atual:** C1 e C2 implementados — OCR obrigatório por página com texto nativo apenas por `PDF_TEXTO_NATIVO=1`, inclusive na censura, e parâmetros de OCR fixados em `config/ocr.json`; C3 concluído — a verificação por página falha fechada está mantida pelas classes `TesteOcorrenciasPorPagina` e `TesteVerificacaoDePaginaEscaneada`, verdes no gate; C4 concluído — matriz de decisão de ambiguidade na seção 6, com os testes de confirmação, revisão e bloqueio sem caixa verdes; C6/C7 parcialmente atendidos; C5/C8/C9/C10/C11/C12 pendentes. O item 21 entrega a base de C3 e parte de C7. CEP/CNH/título/PIS-NIS e NER já entregues em C6. A saída de páginas sem alvo ainda preserva texto nativo — a rasterização integral da saída fica para C9/C10.
 
 ---
 
@@ -199,7 +199,27 @@ Esta tabela é proposta técnica, não política aprovada. O prazo de apagamento
 
 ---
 
-## 6. Controle de alterações do planejamento
+## 6. Matriz de decisão de ambiguidade (evidência de C4)
+
+Proposta técnica para aprovação do DPO, na mesma linha da matriz de risco. Nada é aprovado por inferência: regex e Presidio decidem, o cliente escolhe, confirmados vêm pré-marcados e a IA nunca vem marcada. Para cada situação ambígua, o que o sistema faz hoje:
+
+| Situação ambígua | O que o sistema faz | Mecanismo | Evidência (teste) |
+| --- | --- | --- | --- |
+| Regex e Presidio concordam | Aprovado: entra em `itens` e vem pré-marcado para censura | `detector.cruzar_evidencias` exige as duas camadas | `TesteCpfInvalidoParaRevisao.test_cpf_valido_continua_confirmado_e_nao_vai_para_revisar` |
+| Só uma das camadas achou | Não vira item confirmado: sem a segunda opinião não há aprovação | cruzamento por interseção das camadas | `TestEmailQuebrado.test_sem_quebra_valida_nao_gera_item` |
+| CPF com dígito verificador inválido | Vai para `revisar`, sempre com `selecionar_por_padrao: false` | `extrair_cpfs_invalidos` no detector | `TesteCpfInvalidoParaRevisao.test_cpf_invalido_com_rotulo_vai_para_revisar` |
+| NER local (nome, local) | Só sugestão em `revisar`, fora de `itens`, desmarcada | `com_revisar=True` no detector | `TesteCampoDeRevisao.test_revisar_fica_fora_de_itens_e_nao_vem_pre_marcado` |
+| E-mail com `@` perdido ou partido | Entra em `itens` com `revisar: true` para conferência humana | `emails_reparados` / `_email_confirmada_presidio` | `TestEmailQuebrado.test_quebra_por_newline` |
+| Sugestão da IA (`IA_CONTEXTO`) | `origem: "contexto"`, `revisar: true` e nunca pré-marcada | `_itens_contexto` na API | `TesteAnalise.test_sugestao_da_ia_nao_vem_marcada` |
+| Item detectado sem caixa na página | Sinalizado como `revisar` no cliente, para conferência | `detection.ts` (`caixas.length === 0`) | — |
+| Ocorrência no texto sem caixa correspondente | **Bloqueia a saída** (`422`) em vez de copiar com o dado intacto | `_exigir_ocorrencias_com_caixa` | `TesteVerificacaoDePaginaEscaneada` |
+| Mais ocorrências do que caixas | Bloqueia nomeando a página culpada | `_exigir_ocorrencias_com_caixa` | `TesteOcorrenciasPorPagina.test_verificacao_e_por_pagina_e_nomeia_a_pagina` |
+| Página escaneada sem nenhuma caixa (scan cego) | Bloqueia: não copia página sem prova de OCR | `_verificar_paginas_escaneadas` | `TesteVerificacaoDePaginaEscaneada.test_pagina_copiada_sem_palavras_do_ocr_falha_fechada` |
+| Página sem alvo confirmado | Copiada sem redação — não há o que redigir e a seleção é do cliente | fluxo de censura por página | `TesteCensura.test_pdf_sem_achados_nao_retorna_original_como_censurado` |
+
+---
+
+## 7. Controle de alterações do planejamento
 
 | Data | Versão | Mudança |
 | --- | --- | --- |
@@ -207,5 +227,6 @@ Esta tabela é proposta técnica, não política aprovada. O prazo de apagamento
 | 2026-11-30 | 1.1 | Consolidação da auditoria do Copilot: sanitização real e validação pós-redação como bloqueantes, hardening PDF/OCR, consentimento por documento, testes de segurança/fuzzing/performance, camadas e config fail-fast; correção de achados desatualizados. |
 | 2026-11-30 | 1.2 | Premissa da IA futura licenciada: substituição do adaptador sem alterar contrato, mascaramento/timeout/`origem` preservados, licença/DPA como gate e checklist de prontidão de release sem mover `v1.0.0`. |
 | 2026-11-30 | 1.3 | IA licenciada retirada do escopo técnico: escolha e contratação ficam com a DPO; o time mantém só o adaptador isolado, o padrão sem egress e o contrato estável. A1 marcado como concluído. |
+| 2026-12-01 | 1.4 | Matriz de decisão de ambiguidade (seção 6) como evidência de C4: confirmação por duas camadas para item confirmado, revisão sempre desmarcada, IA nunca marcada e bloqueio `422` sem caixa confiável. |
 
 > Este documento é um **plano**, não um relatório de conformidade. A aprovação final depende de evidências das fases acima e da avaliação do DPO.
