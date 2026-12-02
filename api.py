@@ -854,6 +854,15 @@ def censurar(
     dados_auditoria = _dados_auditoria(request)
     if dados_auditoria is not None:
         dados_auditoria["extensao"] = extensao
+    if extensao in EXTENSOES_TEXTO:
+        # C8: não existe censura real de texto neste fluxo. Recusar com
+        # mensagem clara é melhor que devolver o original "com aviso".
+        raise HTTPException(
+            415,
+            "Arquivos de texto não são censurados: a censura real só é "
+            "gerada para PDF e imagem. Analise o texto e remova o dado na "
+            "origem.",
+        )
     if extensao not in EXTENSOES_IMAGEM | {".pdf"}:
         raise HTTPException(400, MENSAGEM_INVALIDO)
 

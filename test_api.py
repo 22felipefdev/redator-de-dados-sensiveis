@@ -2970,6 +2970,43 @@ class TesteCensura(unittest.TestCase):
         )
         self.assertEqual(resposta.status_code, 400)
 
+    def test_censurar_texto_recusa_com_mensagem_clara(self):
+        # C8: nunca devolver o original como se fosse censurado. Texto é
+        # recusado explicitamente, e a resposta não ecoa o dado do arquivo.
+        resposta = cliente.post(
+            "/api/censurar",
+            files={
+                "arquivo": (
+                    "dados.txt",
+                    b"CPF: 123.456.789-09\n",
+                    "text/plain",
+                )
+            },
+            data={"itens": selecao_json(("123.456.789-09", "CPF"))},
+        )
+        self.assertEqual(resposta.status_code, 415)
+        detalhe = resposta.json()["detail"].casefold()
+        self.assertIn("texto", detalhe)
+        self.assertIn("pdf", detalhe)
+        self.assertNotIn("123.456.789-09", resposta.text)
+
+    def test_analisar_texto_continua_permitido(self):
+        # A recusa vale só para a censura: a análise de .txt segue funcional.
+        resposta = cliente.post(
+            "/api/analisar",
+            files={
+                "arquivo": (
+                    "dados.txt",
+                    b"CPF: 123.456.789-09\n",
+                    "text/plain",
+                )
+            },
+        )
+        self.assertEqual(resposta.status_code, 200)
+        self.assertIn(
+            "123.456.789-09", [item["dado"] for item in resposta.json()["itens"]]
+        )
+
 
 class TesteVerificacaoDePaginaEscaneada(unittest.TestCase):
     """Página copiada sem caixa precisa ser provada limpa, não presumida."""
