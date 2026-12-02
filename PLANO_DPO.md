@@ -97,7 +97,7 @@ Esta tabela é proposta técnica, não política aprovada. O prazo de apagamento
 
 > A auditoria do Copilot classificou a sanitização de PDF como **CRÍTICO**: a redação visual/renderização por página não prova que metadados, anexos ou objetos ocultos foram removidos. C9/C10 passam a ser tratadas como bloqueantes antes de qualquer uso empresarial.
 
-**Status atual:** C1 e C2 implementados — OCR obrigatório por página com texto nativo apenas por `PDF_TEXTO_NATIVO=1`, inclusive na censura, e parâmetros de OCR fixados em `config/ocr.json`; C3 concluído — a verificação por página falha fechada está mantida pelas classes `TesteOcorrenciasPorPagina` e `TesteVerificacaoDePaginaEscaneada`, verdes no gate; C4 concluído — matriz de decisão de ambiguidade na seção 6, com os testes de confirmação, revisão e bloqueio sem caixa verdes; C6/C7 parcialmente atendidos; C5/C8/C9/C10/C11/C12 pendentes. O item 21 entrega a base de C3 e parte de C7. CEP/CNH/título/PIS-NIS e NER já entregues em C6. A saída de páginas sem alvo ainda preserva texto nativo — a rasterização integral da saída fica para C9/C10.
+**Status atual:** C1 e C2 implementados — OCR obrigatório por página com texto nativo apenas por `PDF_TEXTO_NATIVO=1`, inclusive na censura, e parâmetros de OCR fixados em `config/ocr.json`; C3 concluído — a verificação por página falha fechada está mantida pelas classes `TesteOcorrenciasPorPagina` e `TesteVerificacaoDePaginaEscaneada`, verdes no gate; C4 concluído — matriz de decisão de ambiguidade na seção 6, com os testes de confirmação, revisão e bloqueio sem caixa verdes; C5 concluído — lista de regras de pós-processamento na seção 8, travada por `TestePosProcessamentoControlado`; C6/C7 parcialmente atendidos; C8/C9/C10/C11/C12 pendentes. O item 21 entrega a base de C3 e parte de C7. CEP/CNH/título/PIS-NIS e NER já entregues em C6. A saída de páginas sem alvo ainda preserva texto nativo — a rasterização integral da saída fica para C9/C10.
 
 ---
 
@@ -231,5 +231,23 @@ Proposta técnica para aprovação do DPO, na mesma linha da matriz de risco. Na
 | 2026-11-30 | 1.3 | IA licenciada retirada do escopo técnico: escolha e contratação ficam com a DPO; o time mantém só o adaptador isolado, o padrão sem egress e o contrato estável. A1 marcado como concluído. |
 | 2026-12-01 | 1.4 | Matriz de decisão de ambiguidade (seção 6) como evidência de C4: confirmação por duas camadas para item confirmado, revisão sempre desmarcada, IA nunca marcada e bloqueio `422` sem caixa confiável. |
 | 2026-12-01 | 1.5 | Campos de formulário passam a censurar só o valor: extrator rotulado (`campos.py`) com validação por tipo e intervalo exato para a tarja, e corte de rótulo também nas sugestões de contexto. |
+| 2026-12-01 | 1.6 | Regras de pós-processamento de OCR (seção 8) como evidência de C5: cada correção é limitada a um padrão conhecido, não completa dado ausente e está travada por teste de regressão. |
 
 > Este documento é um **plano**, não um relatório de conformidade. A aprovação final depende de evidências das fases acima e da avaliação do DPO.
+
+---
+
+## 8. Regras de pós-processamento de OCR (evidência de C5)
+
+As correções abaixo são as únicas que mudam o texto lido pelo OCR antes da detecção. Todas são limitadas a padrões conhecidos, estão versionadas no código e têm teste de regressão em `TestePosProcessamentoControlado` (nada é inferido: quando falta um pedaço do dado, a ocorrência não é completada).
+
+| Regra | O que pode alterar | O que nunca faz | Onde | Teste |
+| --- | --- | --- | --- | --- |
+| Arroba perdida | Troca apenas o artefato de OCR (`(D`, `QD`, `©`, `®`…) por `@` | Não mexe nas letras do local/domínio e marca o item com `revisar: true` | `extrair_emails_reparados` | `test_reparo_de_arroba_troca_so_o_artefato` |
+| Quebra física do e-mail | Reúne pedaços separados por `\n` ou `(cid:10)` | Não completa pedaço ausente; só aceita se o resultado for e-mail completo e não cola endereço já válido à linha seguinte | `extrair_emails_quebrados` | `test_quebra_fisica_apenas_reune_as_partes` |
+| E-mail sem `@` legível | Não repara: entrega a pista bruta em `revisar` | Não insere `@` adivinhado nem completa local/domínio | `extrair_emails_provaveis` | `test_reparo_nao_completa_endereco_truncado` |
+| Separadores de documento | `normalizar_digitos` remove tudo que não é dígito | Não troca dígitos nem completa o tamanho do documento | `normalizar_digitos` | `test_normalizacao_de_digitos_so_remove_separadores` |
+| Ruído de CNPJ | Mapa fixo `O/Q/D→0`, `I/L→1`, `Z→2`, `A→4`, `S→5`, `G→6`, `B→8` | Só tenta após falha estrutural, exige dígitos verificadores válidos e não converte letra fora do mapa | `_MAPA_OCR_CNPJ` / `normalizar_cnpj` | `test_mapa_de_cnpj_e_limitado_ao_documentado` |
+| CPF reprovado no dígito | Nada: o valor original vai para `revisar` | Não recalcula nem substitui dígito para "fazer fechar" | `extrair_cpfs_invalidos` | `test_cpf_invalido_nao_e_corrigido` |
+| Múltiplas leituras do OCR (PSM) | Escolhe a leitura de maior confiança e acrescenta palavras de outra leitura só quando não se sobrepõem | Não inventa palavra que não existe em nenhuma leitura | `layout.mesclar_palavras` | `test_mesclagem_de_candidatos_nao_inventa_palavra` |
+| Coluna ou tabela | Corta o valor no separador de coluna (2+ espaços, tab ou `\|`) | Não junta a coluna vizinha ao valor | `campos._limpar_valor` | `TesteCamposDeFormulario` |
