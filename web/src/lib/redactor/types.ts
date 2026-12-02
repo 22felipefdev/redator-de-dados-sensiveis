@@ -61,6 +61,8 @@ export interface ItemApi {
     dado: string;
     tipo: string;
     risco: string;
+    // Rótulo do campo (ex.: "Peso"), separado do valor que será censurado.
+    rotulo?: string | null;
     dominio?: Dominio;
     revisar: boolean;
     original: string | null;

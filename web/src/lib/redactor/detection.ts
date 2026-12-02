@@ -219,6 +219,42 @@ function buscarPorDigitos(indice: IndicePagina, alvo: string): Caixa[] {
     return caixas;
 }
 
+// O índice normalizado remove espaços e pontuação; sem conferir as bordas no
+// texto original, "PE" casaria dentro de "peso" e "20" dentro de "2024".
+function bordaDeValor(
+    indice: IndicePagina,
+    inicio: number,
+    fim: number,
+    alvo: string,
+): boolean {
+    const antes = inicio > 0 ? indice.texto[inicio - 1] : '';
+    const depois = fim < indice.texto.length ? indice.texto[fim] : '';
+    const original = indice.texto.slice(inicio, fim);
+    const letras = (alvo.match(/[a-z]/gi) ?? []).length;
+
+    if (letras > 0) {
+        // Um valor com letras termina em fronteira de palavra. "20" pode ser
+        // seguido da unidade ("20kg"), mas "PE" não pode virar o "pe" de "peso".
+        if (/[\p{L}\p{N}]/u.test(antes) || /[\p{L}\p{N}]/u.test(depois)) {
+            return false;
+        }
+        // Valor de uma palavra não pode atravessar espaços ("pe so").
+        if (!/\s/.test(alvo) && /\s/.test(original)) return false;
+        // Siglas/valores de 1 ou 2 letras (PE, SP, O+) são ambíguos: só valem
+        // na forma exata, nunca como pedaço de outra palavra.
+        if (letras < 3) {
+            if (alvo !== alvo.toUpperCase()) return false;
+            if (original !== alvo) return false;
+        }
+        return true;
+    }
+
+    // Valor numérico: pode ter unidade colada ("20kg"), mas nem outro dígito
+    // antes nem depois — "20" não pode casar dentro de "2024" ou "120".
+    if (/\d/.test(antes)) return false;
+    return !/\d/.test(depois);
+}
+
 function buscar(indice: IndicePagina, alvo: string, categoria?: string): Caixa[] {
     const alvoNormalizado = normalizar(alvo);
     // Valores válidos de formulário podem ter apenas 2 caracteres (20, SP, O+).
@@ -229,7 +265,9 @@ function buscar(indice: IndicePagina, alvo: string, categoria?: string): Caixa[]
     while (posicao >= 0) {
         const inicio = indice.mapa[posicao];
         const fim = indice.mapa[posicao + alvoNormalizado.length - 1] + 1;
-        encontradas.push(...caixasDoIntervalo(indice, inicio, fim));
+        if (bordaDeValor(indice, inicio, fim, alvo)) {
+            encontradas.push(...caixasDoIntervalo(indice, inicio, fim));
+        }
         posicao = indice.normalizado.indexOf(alvoNormalizado, posicao + alvoNormalizado.length);
     }
 

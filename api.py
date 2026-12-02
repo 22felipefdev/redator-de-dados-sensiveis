@@ -430,6 +430,8 @@ class ItemResponse(BaseModel):
     dado: str
     tipo: str
     risco: str
+    # Rótulo do campo, separado do valor: só `dado` pode ser censurado.
+    rotulo: str | None = None
     # Domínio da DPO: pessoal, sensivel, financeiro ou comportamental.
     dominio: str = "sensivel"
     revisar: bool = False
@@ -715,6 +717,7 @@ def analisar(
             "dado": item.dado,
             "tipo": item.tipo,
             "risco": item.risco,
+            "rotulo": item.rotulo,
             "dominio": dominio_de(item.tipo),
             "revisar": item.revisar,
             "original": item.original,
@@ -727,6 +730,7 @@ def analisar(
             "dado": item.dado,
             "tipo": item.tipo,
             "risco": item.risco,
+            "rotulo": item.rotulo,
             "dominio": dominio_de(item.tipo),
             "revisar": True,
             "original": item.original,

@@ -42,6 +42,9 @@ class ItemSensivel:
     dado: str
     tipo: str
     risco: str
+    # Nome do campo quando o valor veio de "rótulo: valor". O rótulo fica
+    # separado do dado: só `dado` pode ser censurado.
+    rotulo: str | None = None
     revisar: bool = False
     # Texto exatamente como o OCR leu. A interface usa para localizar o trecho
     # no PDF e cobri-lo, já que o valor reparado pode não existir no documento.
@@ -230,6 +233,7 @@ def identificar_dados_sensiveis(
                 dado=campo["dado"],
                 tipo=campo["tipo"],
                 risco=campo["risco"],
+                rotulo=campo.get("rotulo"),
                 revisar=campo["revisar"],
                 inicio=campo["inicio"],
                 fim=campo["fim"],

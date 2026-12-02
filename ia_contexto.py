@@ -19,6 +19,8 @@ import httpx
 import instructor
 from openai import OpenAI
 
+from campos import e_rotulo_sozinho, separar_rotulo
+
 logger = logging.getLogger(__name__)
 
 load_dotenv()
@@ -104,43 +106,20 @@ def _localizar(trecho: str, texto: str, dica: int) -> int | None:
 _LINHA_EM_BRANCO = re.compile(r"\r?\n[ \t]*\r?\n")
 _FIM_ORACAO_NA_LINHA = re.compile(r"[.!?;:](?=\s*\r?\n)")
 
-# Rótulos de formulário que a IA às vezes devolve junto com o valor. O corte é
-# conservador: exige separador explícito (":", "-", "=") para não comer uma
-# palavra legítima do começo de um nome ou endereço.
-_ROTULO_DE_CAMPO = re.compile(
-    r"^\s*(?:"
-    r"bairro|endere[cç]o|logradouro|complemento|"
-    r"n[uú]mero|n[º°]|"
-    r"cidade|munic[ií]pio|estado(?:[ \t]+civil)?|uf|"
-    r"cep|c[oó]digo[ \t]+de[ \t]+endere[çc]amento[ \t]+postal|"
-    r"altura|peso|sexo|g[eê]nero|signo|cor|ra[cç]a|etnia|"
-    r"tipo[ \t]+sangu[ií]neo|grupo[ \t]+sangu[ií]neo|"
-    r"data[ \t]+de[ \t]+nascimento|data[ \t]+de[ \t]+nasc(?:imento)?|"
-    r"data[ \t]+nasc(?:imento)?|nasc(?:imento)?|dn|"
-    r"nome[ \t]+da[ \t]+m[aã]e|nome[ \t]+do[ \t]+pai|m[aã]e|pai|respons[aá]vel|"
-    r"telefone(?:[ \t]+fixo)?|celular|whatsapp|fone|tel|"
-    r"e-?mail|correio[ \t]+eletr[oô]nico|senha|pin|"
-    r"cpf|rg|cnh|t[ií]tulo(?:[ \t]+de[ \t]+eleitor)?|pis(?:[ \t]*/[ \t]*nis)?|"
-    r"cadastro(?:[ \t]+de[ \t]+pessoa[ \t]+f[íi]sica)?|"
-    r"protocolo|idade|inscri[cç][aã]o"
-    r")\s*(?:[:\-–—=]|\s[-–—]\s)\s*",
-    re.IGNORECASE,
-)
-# Quando a sugestão é só o nome do campo, não há o que censurar: descartar é
-# melhor do que riscar "Altura"/"Bairro" e deixar o valor exposto.
-_SO_ROTULO = re.compile(
-    r"^\s*(?:bairro|endere[cç]o|altura|peso|sexo|signo|cor|"
-    r"data[ \t]+de[ \t]+nascimento|nome[ \t]+da[ \t]+m[aã]e|"
-    r"nome[ \t]+do[ \t]+pai|m[aã]e|pai|telefone|celular|e-?mail|senha|"
-    r"cep|cpf|rg|cadastro|idade|estado|uf|cidade|n[uú]mero|protocolo)\s*"
-    r"[:.\-–—=]?\s*$",
-    re.IGNORECASE,
-)
+def _sem_rotulo(trecho: str) -> tuple[str, int]:
+    """Remove o rótulo e devolve ``(valor, deslocamento no trecho original)``.
 
-
-def _sem_rotulo(trecho: str) -> str:
-    """Remove o rótulo do campo; devolve o valor que a IA deveria ter copiado."""
-    return _ROTULO_DE_CAMPO.sub("", trecho, count=1).strip()
+    A separação é feita pela forma do campo (rótulo curto + separador), não por
+    uma lista de rótulos: assim "Matrícula: 998877" também entrega só 998877.
+    """
+    separado = separar_rotulo(trecho)
+    if separado is not None:
+        _, valor, deslocamento = separado
+        return valor, deslocamento
+    limpo = (trecho or "").strip()
+    if not limpo:
+        return "", 0
+    return limpo, max((trecho or "").find(limpo), 0)
 
 
 def _limitar_a_bloco(texto: str, inicio: int, fim: int) -> int:
@@ -249,12 +228,17 @@ def _validar(
         # A IA às vezes devolve "Bairro: Centro" ou "Peso - 59". Sem cortar o
         # rótulo, a tarja cairia sobre a palavra que classifica o campo e
         # deixaria o valor exposto.
-        trecho_limpo = _sem_rotulo(sugestao.trecho)
-        if not trecho_limpo or _SO_ROTULO.match(trecho_limpo):
+        trecho_limpo, deslocamento = _sem_rotulo(sugestao.trecho)
+        if not trecho_limpo:
             continue
         # O modelo costuma errar os índices: o código é a fonte da verdade.
-        inicio = _localizar(trecho_limpo, texto, sugestao.inicio)
+        dica = sugestao.inicio + deslocamento
+        inicio = _localizar(trecho_limpo, texto, dica)
         if inicio is None:
+            continue
+        # Só o nome do campo (conhecido ou seguido de separador) não é dado:
+        # riscar "Altura" deixaria o valor exposto e não protege ninguém.
+        if e_rotulo_sozinho(trecho_limpo, texto, inicio, inicio + len(trecho_limpo)):
             continue
         # O modelo pode devolver um bloco a mais; o servidor recorta nos
         # limites gerais antes de transformar sugestão em item selecionável.
