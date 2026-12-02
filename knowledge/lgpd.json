@@ -108,11 +108,12 @@
     "PLANEJAMENTO_FAMILIAR": ["interpretacao-planejamento-familiar", "art5-II"],
     "GENETICO_BIOMETRICO": ["art5-II", "art11"],
     "ETNIA_RACA": ["art5-II", "art11"],
-    "MENOR_IDADE": ["art14", "art14-1"]
-  },
-  "notas": {
-    "FILIACAO": "Aqui significa filiação familiar (nome dos pais), enquadrada como dado pessoal comum (art. 5º, I). Filiação sindical ou partidária é dado sensível (art. 5º, II) e deve usar as categorias SINDICATO ou POLITICA.",
-    "ORIENTACAO_SEXUAL": "Não é enumerada literalmente no art. 5º, II; a referência usa o § 1º do art. 11, que cobre tratamento que revele dado sensível e possa causar dano.",
-    "PLANEJAMENTO_FAMILIAR": "Ver artigo 'interpretacao-planejamento-familiar'. Nunca apresentar como texto literal da lei."
+    "MENOR_IDADE": ["art14", "art14-1"],
+    "TELEFONE": ["art5-I", "art6-III"],
+    "SEXO": ["art5-I", "art6-III"],
+    "DATA_NASCIMENTO": ["art5-I", "art6-III"],
+    "REGISTRO_PROFISSIONAL": ["art5-I", "art6-III"],
+    "PLANO_SAUDE": ["art5-I", "art6-III"],
+    "ESTADO_CIVIL": ["art5-I", "art6-III"]
   }
 }

@@ -2,8 +2,8 @@ import { createElement as h } from 'react';
 import type { ReactNode } from 'react';
 import { cn } from '../../lib/utils';
 
-export type Variante = 'default' | 'outline' | 'secondary' | 'ghost' | 'link' | 'destructive';
-export type Tamanho = 'default' | 'sm' | 'lg' | 'icon' | 'icon-sm';
+type Variante = 'default' | 'outline' | 'secondary' | 'ghost' | 'link' | 'destructive';
+type Tamanho = 'default' | 'sm' | 'lg' | 'icon' | 'icon-sm';
 
 const BASE =
     'inline-flex shrink-0 items-center justify-center rounded-lg border border-transparent text-sm font-medium whitespace-nowrap transition-all outline-none select-none focus-visible:ring-3 focus-visible:ring-ring/50 disabled:pointer-events-none disabled:opacity-50';
@@ -23,7 +23,7 @@ const TAMANHOS: Record<Tamanho, string> = {
     'icon-sm': 'size-7',
 };
 
-export interface BotaoProps {
+interface BotaoProps {
     children?: ReactNode;
     className?: string;
     variant?: Variante;

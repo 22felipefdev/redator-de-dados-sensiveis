@@ -99,16 +99,6 @@ def ocr_leu_normalizado(alvo: str, tipo: str, texto: str) -> bool:
     return any(alvo in NORM[tipo](bloco) for bloco in blocos(texto))
 
 
-def ocr_leu(valor: str, tipo: str, texto: str) -> bool:
-    """Verdadeiro se o valor esperado foi lido pelo OCR, dentro de um bloco.
-
-    Diferente da versão original, não normaliza o texto inteiro: normalizar
-    tudo colava a pontuação removida e fazia '529.982. 247-25' parecer leitura
-    perfeita mesmo quando a regex não encontrava nada.
-    """
-    return ocr_leu_normalizado(NORM[tipo](valor), tipo, texto)
-
-
 def carregar_verdade(img: Path) -> tuple[set, dict]:
     caminho = img.with_suffix(".json")
     dados = json.loads(caminho.read_text(encoding="utf-8"))

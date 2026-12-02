@@ -106,5 +106,113 @@ class TesteWorkflows(unittest.TestCase):
         )
 
 
+class TesteConfiguracaoDoProxy(unittest.TestCase):
+    def test_nginx_api_limita_corpo_e_timeout_do_ocr(self):
+        conteudo = (RAIZ / "web" / "nginx.conf.template").read_text(encoding="utf-8")
+        inicio = conteudo.index("location /api/ {")
+        fim = conteudo.index("\n    }", inicio)
+        bloco = conteudo[inicio:fim]
+        for diretiva in (
+            "client_max_body_size 21m;",
+            "client_body_timeout 120s;",
+            "proxy_read_timeout 120s;",
+        ):
+            with self.subTest(diretiva=diretiva):
+                self.assertIn(diretiva, bloco)
+
+    def test_nginx_config_estruturalmente_valida(self):
+        # O daemon nginx não roda no CI de testes unitários; ao menos garante
+        # chaves balanceadas e toda diretiva terminada por ponto e vírgula.
+        conteudo = (RAIZ / "web" / "nginx.conf.template").read_text(encoding="utf-8")
+        profundidade = 0
+        for linha in conteudo.splitlines():
+            linha = linha.strip()
+            if not linha or linha.startswith("#"):
+                continue
+            if linha.endswith("{"):
+                profundidade += 1
+            elif linha == "}":
+                profundidade -= 1
+                self.assertGreaterEqual(profundidade, 0)
+            else:
+                self.assertTrue(linha.endswith(";"), linha)
+        self.assertEqual(profundidade, 0)
+
+    def test_nginx_exige_tls_e_hsts(self):
+        conteudo = (RAIZ / "web" / "nginx.conf.template").read_text(encoding="utf-8")
+        for trecho in (
+            "listen 8080;",
+            "return 301 https://$host${PORTA_HTTPS}$request_uri;",
+            "listen 8443 ssl;",
+            "ssl_certificate /etc/nginx/certs/fullchain.pem;",
+            "ssl_certificate_key /etc/nginx/certs/privkey.pem;",
+            "ssl_protocols TLSv1.2 TLSv1.3;",
+            'add_header Strict-Transport-Security "max-age=31536000; includeSubDomains" always;',
+        ):
+            with self.subTest(trecho=trecho):
+                self.assertIn(trecho, conteudo)
+
+    def test_nginx_oculta_versao_e_adiciona_headers_de_seguranca(self):
+        conteudo = (RAIZ / "web" / "nginx.conf.template").read_text(encoding="utf-8")
+        self.assertIn("server_tokens off;", conteudo)
+        for trecho in (
+            'add_header X-Content-Type-Options "nosniff" always;',
+            'add_header X-Frame-Options "DENY" always;',
+            'add_header Referrer-Policy "no-referrer" always;',
+            'add_header Permissions-Policy "camera=(), microphone=(), geolocation=()" always;',
+            "add_header Content-Security-Policy",
+            "default-src 'self'",
+            "frame-ancestors 'none'",
+        ):
+            with self.subTest(trecho=trecho):
+                self.assertIn(trecho, conteudo)
+
+    def test_nginx_limita_requisicoes_por_ip(self):
+        conteudo = (RAIZ / "web" / "nginx.conf.template").read_text(encoding="utf-8")
+        for zona in (
+            "limit_req_zone $binary_remote_addr zone=api:10m rate=10r/s;",
+            "limit_req_zone $binary_remote_addr zone=geral:10m rate=30r/s;",
+            "limit_req zone=api burst=20 nodelay;",
+            "limit_req zone=geral burst=60 nodelay;",
+        ):
+            with self.subTest(zona=zona):
+                self.assertIn(zona, conteudo)
+        # `location /` aparece duas vezes: o redirecionamento do servidor
+        # HTTP e o dos estáticos no servidor TLS. O que tem rate limit é o
+        # último; o primeiro só devolve 301.
+        blocos = {
+            "location /api/ {": conteudo.index("location /api/ {"),
+            "location / {": conteudo.rindex("location / {"),
+        }
+        for trecho, inicio in blocos.items():
+            fim = conteudo.index("\n    }", inicio)
+            with self.subTest(trecho=trecho):
+                self.assertIn("limit_req_status 429;", conteudo[inicio:fim])
+
+    def test_front_trata_413_do_proxy_com_mensagem(self):
+        conteudo = (RAIZ / "web" / "src" / "lib" / "redactor" / "api.ts").read_text(
+            encoding="utf-8"
+        )
+        self.assertIn("resposta.status === 413", conteudo)
+        self.assertIn("limite de 20 MB", conteudo)
+
+
+    def test_vite_injeta_credencial_sem_vazar_ao_navegador(self):
+        conteudo = (RAIZ / "web" / "vite.config.ts").read_text(encoding="utf-8")
+        self.assertIn("process.env.API_AUTH_TOKEN", conteudo)
+        self.assertIn("setHeader('Authorization'", conteudo)
+        self.assertNotIn("VITE_API_AUTH_TOKEN", conteudo)
+
+    def test_nginx_template_injeta_credencial_do_proxy(self):
+        modelo = (RAIZ / "web" / "nginx.conf.template").read_text(encoding="utf-8")
+        self.assertIn(
+            'proxy_set_header Authorization "Bearer ${API_AUTH_TOKEN}";', modelo
+        )
+        entrypoint = (RAIZ / "web" / "entrypoint.sh").read_text(encoding="utf-8")
+        self.assertIn("envsubst", entrypoint)
+        dockerfile = (RAIZ / "web" / "Dockerfile.prod").read_text(encoding="utf-8")
+        self.assertIn("/usr/local/bin/entrypoint.sh", dockerfile)
+
+
 if __name__ == "__main__":
     unittest.main()

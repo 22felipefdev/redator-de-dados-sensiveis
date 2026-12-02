@@ -1,4 +1,4 @@
-import type { RespostaApi } from './types';
+import type { Dominio, Nivel, RespostaApi } from './types';
 
 const STATUS_INDISPONIVEL = [404, 502, 504];
 
@@ -25,6 +25,11 @@ export async function analisarNaApi(
             signal: controlador.signal,
         });
 
+        // O 413 do proxy vem em HTML; o da API traz o motivo em JSON.
+        if (resposta.status === 413) {
+            const corpo = (await resposta.json().catch(() => null)) as { detail?: string } | null;
+            throw new Error(corpo?.detail ?? 'Arquivo maior que o limite de 20 MB.');
+        }
         if (STATUS_INDISPONIVEL.includes(resposta.status)) return null;
         if (!resposta.headers.get('content-type')?.includes('application/json')) return null;
 
@@ -48,9 +53,10 @@ export async function analisarNaApi(
 }
 
 /** Item escolhido pelo cliente: o servidor reconfirma o dado no arquivo. */
-export interface ItemEscolhido {
+interface ItemEscolhido {
     dado: string;
     tipo: string;
+    dominio?: Dominio;
 }
 
 /**
@@ -61,6 +67,8 @@ export interface ItemEscolhido {
 export async function censurarNaApi(
     arquivo: File,
     itens: ItemEscolhido[],
+    perfil?: string,
+    niveis?: Record<Dominio, Nivel>,
 ): Promise<Blob> {
     const controlador = new AbortController();
     const temporizador = window.setTimeout(() => controlador.abort(), 90_000);
@@ -69,6 +77,10 @@ export async function censurarNaApi(
         const formulario = new FormData();
         formulario.append('arquivo', arquivo);
         formulario.append('itens', JSON.stringify(itens));
+        if (perfil) {
+            formulario.append('perfil', perfil);
+            formulario.append('niveis', JSON.stringify(niveis ?? {}));
+        }
 
         const resposta = await fetch('/api/censurar', {
             method: 'POST',
@@ -76,6 +88,10 @@ export async function censurarNaApi(
             signal: controlador.signal,
         });
 
+        if (resposta.status === 413) {
+            const corpo = (await resposta.json().catch(() => null)) as { detail?: string } | null;
+            throw new Error(corpo?.detail ?? 'Arquivo maior que o limite de 20 MB.');
+        }
         if (STATUS_INDISPONIVEL.includes(resposta.status)) {
             throw new Error('API indisponível: não foi possível censurar o arquivo.');
         }

@@ -9,6 +9,12 @@ services:
     restart: unless-stopped
     environment:
       PYTHONUNBUFFERED: "1"
+      # B1: o proxy injeta a mesma credencial; padrão apenas para desenvolvimento.
+      AUTH_TOKEN_ANALISAR: "${API_AUTH_TOKEN:-token-de-desenvolvimento}"
+      AUTH_TOKEN_CENSURAR: "${API_AUTH_TOKEN:-token-de-desenvolvimento}"
+      AUTH_TOKEN_AUDITAR: "${API_AUTH_TOKEN:-token-de-desenvolvimento}"
+      # C1: mesmo modo scaneado primeiro do ambiente de produção.
+      PDF_TEXTO_NATIVO: "0"
       # Laboratório de IA: desligado por padrão. A chave vem do .env da raiz
       # (interpolado pelo Compose), nunca do repositório.
       IA_CONTEXTO: "${IA_CONTEXTO:-0}"
@@ -28,20 +34,30 @@ services:
     # Hot reload do Python sem trazer .venv, corpus nem imagens para o container.
     volumes:
       - ./api.py:/app/api.py:ro
+      - ./auditoria.py:/app/auditoria.py:ro
+      - ./censura.py:/app/censura.py:ro
       - ./conhecimento_lgpd.py:/app/conhecimento_lgpd.py:ro
+      - ./config:/app/config:ro
       - ./knowledge:/app/knowledge:ro
       - ./detector.py:/app/detector.py:ro
+      - ./dominios.py:/app/dominios.py:ro
       - ./ia_contexto.py:/app/ia_contexto.py:ro
       - ./ocr.py:/app/ocr.py:ro
       - ./ocr_posicoes.py:/app/ocr_posicoes.py:ro
+      - ./perfis.py:/app/perfis.py:ro
+      - ./prazo.py:/app/prazo.py:ro
       - ./presidio_detector.py:/app/presidio_detector.py:ro
       - ./regex_parser.py:/app/regex_parser.py:ro
       - ./test_api.py:/app/test_api.py:ro
+      - ./campos.py:/app/campos.py:ro
+      - ./layout.py:/app/layout.py:ro
 
   web:
     build:
       context: ./web
     restart: unless-stopped
+    environment:
+      API_AUTH_TOKEN: "${API_AUTH_TOKEN:-token-de-desenvolvimento}"
     ports:
       - "5173:5173"
     depends_on:

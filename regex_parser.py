@@ -3,7 +3,7 @@ import re
 from datetime import date
 
 PADRAO_EMAIL = re.compile(
-    r"(?<![\w.+-])[A-Z0-9._%+-]+@[A-Z0-9.-]+\.[A-Z]{2,}(?![\w.-])",
+    r"(?<![\w.+-])[A-Z0-9._%+-]+@[A-Z0-9.-]+\.[A-Z]{2,}(?![\w-]|\.[\w-])",
     re.IGNORECASE,
 )
 PADRAO_EMAIL_ROTULADO = re.compile(
@@ -13,11 +13,37 @@ PADRAO_EMAIL_ROTULADO = re.compile(
 # O OCR troca '@' por '(D', '(dD', 'D', 'Q', '©', entre outros. O escopo
 # (?-i:...) impede que IGNORECASE transforme qualquer letra em artefato, e o
 # lookbehind evita que a última letra do local seja engolida (xnovaisQD...).
-PADRAO_EMAIL_RUIDOSO = re.compile(
-    r"(?<![\w.+-])([A-Z0-9._%+-]+)(?<![DQd])"
+ARTEFATO_ARROBA = (
     r"[ \t]*(?:\([ \t]*(?:D|a){1,2}[ \t]*\)?"
     r"|(?-i:QD|DQ|[DQd]{1,2})|[©®])[ \t]*"
-    r"([A-Z0-9-]+(?:\.[A-Z0-9-]+)*\.[A-Z]{2,})(?![\w.-])",
+)
+PADRAO_EMAIL_RUIDOSO = re.compile(
+    r"(?<![\w.+-])([A-Z0-9._%+-]+)(?<![DQd])"
+    + ARTEFATO_ARROBA
+    + r"([A-Z0-9-]+(?:\.[A-Z0-9-]+)*\.[A-Z]{2,})(?![\w.-])",
+    re.IGNORECASE,
+)
+# Quebra física no meio do domínio: o pdfplumber devolve "\n" e, quando o
+# glifo não tem mapeamento, "(cid:10)". Aceita mais de um marcador seguido
+# (linha em branco entre os pedaços). Só reúne quando o resultado é um e-mail
+# completo e a metade esquerda AINDA NÃO era um e-mail válido — isso evita
+# colar um endereço já completo ao ".com" da linha seguinte.
+QUEBRA_LINHA = r"(?:\r?\n|\(cid:10\))(?:[ \t]|\r?\n|\(cid:10\))*"
+# Aqui o '@' legítimo também entra: a quebra pode vir depois dele ou depois de
+# um artefato de OCR, como no e-mail ruidoso já tratado acima.
+SEPARADOR_LOCAL_DOMINIO = (
+    r"[ \t]*(?:@|\([ \t]*(?:D|d|a){1,2}[ \t]*\)?"
+    r"|(?-i:QD|DQ|[DQd]{1,2})|[©®])[ \t]*"
+)
+PADRAO_EMAIL_QUEBRADO = re.compile(
+    r"(?<![\w.+-])(?P<local>[A-Z0-9._%+-]+)(?<![DQd])"
+    + SEPARADOR_LOCAL_DOMINIO
+    + r"(?P<dominio>[A-Z0-9-]+(?:\.[A-Z0-9-]+)*)"
+    # Em PDFs com colunas, outro campo ("Idade 34") pode ficar entre o
+    # fragmento do domínio e a quebra. O ruído é curto e nunca contém '@'.
+    + r"(?:[ \t]+(?P<ruido>[^\n@]{1,40}))?"
+    + r"(?P<quebra>" + QUEBRA_LINHA + r")"
+    + r"(?P<continuacao>[A-Z0-9-]+(?:\.[A-Z0-9-]+)*\.[A-Z]{2,})(?![\w.-])",
     re.IGNORECASE,
 )
 # Aceita o formato canônico (123.456.789-09), os 11 dígitos colados (OCR que
@@ -29,6 +55,15 @@ PADRAO_CPF = re.compile(
     r"(?<![0-9])(?:[0-9]{11}|"
     r"[0-9]{3}[.\- \t][0-9]{3}[.\- \t][0-9]{3}[.\- \t][0-9]{2})"
     r"(?![0-9])"
+)
+# CPF com rótulo cujos dígitos verificadores falharam: serve só como pista de
+# revisão. Sem rótulo, qualquer protocolo de 11 dígitos viraria "CPF inválido".
+PADRAO_CPF_INVALIDO = re.compile(
+    r"\b(?:cpf|cadastro[ \t]+de[ \t]+pessoa[ \t]+f[íi]sica|contribuinte)\b"
+    r"[ \t]*[:#=\-]?[ \t]*(?:\r?\n[ \t]*)?"
+    r"(?P<valor>(?<![0-9])(?:[0-9]{11}|"
+    r"[0-9]{3}[.\- \t][0-9]{3}[.\- \t][0-9]{3}[.\- \t][0-9]{2})(?![0-9]))",
+    re.IGNORECASE,
 )
 PADRAO_CNPJ = re.compile(
     r"(?<![A-Z0-9])(?:"
@@ -56,7 +91,7 @@ PADRAO_TELEFONE = re.compile(
     r"\b(?:telefone|celular|f[oô]ne|whatsapp|tel)\b[ \t.]*[:#=\-]?[ \t]*"
     r"(?P<com_rotulo>(?:\+?55[ \t.-]*)?"
     r"(?:\([ \t]*[1-9][1-9][ \t]*\)|[1-9][1-9])[ \t.-]*"
-    r"[0-9]{4,5}[ \t.-]*[0-9]{4})"
+    r"[0-9]{3,5}[ \t.-]*[0-9]{4,6})"
     r"|"
     r"(?P<sem_rotulo>(?:\+?55[ \t.-]*)?"
     r"(?:\([ \t]*[1-9][1-9][ \t]*\)[ \t.-]*[9]?[0-9]{4}[ \t.-]?[0-9]{4}"
@@ -92,13 +127,46 @@ PADRAO_PIX = re.compile(
     r"|[A-Za-z0-9]{32}|[0-9]{10,13})",
     re.IGNORECASE,
 )
+# Documentos adicionais. Todos exigem rótulo explícito, exceto o CEP já
+# hifenizado (00000-000), cuja forma é inequívoca. Sem isso, números de
+# protocolo e tabelas virariam documento só por terem 8 ou 11 dígitos.
+PADRAO_CEP = re.compile(
+    r"(?<![0-9])(?:"
+    r"\b(?:cep|c[óo]digo[ \t]+de[ \t]+endere[çc]amento[ \t]+postal)\b"
+    r"[ \t]*[:#=\-]?[ \t]*(?P<rotulo>[0-9]{5}-?[0-9]{3})"
+    r"|(?P<sem_rotulo>[0-9]{5}-[0-9]{3})"
+    r")(?![0-9])",
+    re.IGNORECASE,
+)
+PADRAO_CNH = re.compile(
+    r"\b(?:cnh|carteira[ \t]+de[ \t]+(?:motorista|habilita[çc][aã]o)"
+    r"|habilita[çc][aã]o)\b[ \t]*[:#=\-]?[ \t]*(?:\r?\n[ \t]*)?"
+    r"(?P<valor>(?<![0-9])(?:[0-9]{11}|"
+    r"[0-9]{3}[ \t.\-][0-9]{3}[ \t.\-][0-9]{3}[ \t.\-][0-9]{2})(?![0-9]))",
+    re.IGNORECASE,
+)
+PADRAO_TITULO = re.compile(
+    r"\b(?:t[íi]tulo(?:[ \t]+de[ \t]+eleitor|[ \t]+eleitoral)?|eleitoral)\b"
+    r"[ \t]*[:#=\-]?[ \t]*(?:\r?\n[ \t]*)?"
+    r"(?P<valor>(?<![0-9])(?:[0-9]{4}[ \t.\-][0-9]{4}[ \t.\-][0-9]{3,4}"
+    r"|[0-9]{11,12})(?![0-9]))",
+    re.IGNORECASE,
+)
+PADRAO_PIS_NIS = re.compile(
+    r"\b(?:pis(?:[ \t]*/[ \t]*pasep)?|nis|nit"
+    r"|programa[ \t]+de[ \t]+integra[çc][aã]o[ \t]+social)\b"
+    r"[ \t]*[:#=\-]?[ \t]*(?:\r?\n[ \t]*)?"
+    r"(?P<valor>(?<![0-9])(?:[0-9]{11}|"
+    r"[0-9]{3}[ \t.\-][0-9]{5}[ \t.\-][0-9]{2}[ \t.\-][0-9]{1})(?![0-9]))",
+    re.IGNORECASE,
+)
 PADRAO_CARTAO = re.compile(
     r"(?<![0-9])(?<![0-9][ \t.\-/])"
     r"(?:[0-9][ \t.-]?){11,18}[0-9]"
     r"(?![0-9])(?![ \t.\-/][0-9])"
 )
 CONTEXTO_CARTAO = re.compile(
-    r"cart[aã]o|visa|master\s*card|mastercard|elo|amex|american\s+express",
+    r"\b(?:cart(?:[aã]o|[õo]es)|visa|master\s*card|elo|amex|american\s+express)\b",
     re.IGNORECASE,
 )
 PADRAO_OFICIO = re.compile(
@@ -130,8 +198,9 @@ _MAPA_OCR_CNPJ = str.maketrans({
 })
 
 def normalizar_cnpj(valor: str) -> str:
-    """Normaliza e converte confusões comuns de OCR antes do dígito verificador."""
-    return re.sub(r"[^A-Z0-9]", "", valor.upper()).translate(_MAPA_OCR_CNPJ)
+    """Mantém o CNPJ alfanumérico; só converte letras quando há ruído de OCR."""
+    bruto = re.sub(r"[^A-Z0-9]", "", valor.upper())
+    return bruto if _cnpj_estruturalmente_valido(bruto) else bruto.translate(_MAPA_OCR_CNPJ)
 
 
 def calcular_digito_cnpj(base: str, pesos: tuple[int, ...]) -> str:
@@ -142,23 +211,21 @@ def calcular_digito_cnpj(base: str, pesos: tuple[int, ...]) -> str:
     resto = soma % 11
     return "0" if resto < 2 else str(11 - resto)
 
-def validar_cnpj(valor: str) -> bool:
-    cnpj = normalizar_cnpj(valor)
-
-    if len(cnpj) != 14 or not cnpj.isdigit() or len(set(cnpj)) == 1:
+def _cnpj_estruturalmente_valido(cnpj: str) -> bool:
+    """Valida CNPJ numérico ou alfanumérico, inclusive os dígitos finais."""
+    if not re.fullmatch(r"[A-Z0-9]{12}[0-9]{2}", cnpj) or len(set(cnpj)) == 1:
         return False
-
-    pesos_primeiro_digito = (5, 4, 3, 2, 9, 8, 7, 6, 5, 4, 3, 2)
-    pesos_segundo_digito = (6, 5, 4, 3, 2, 9, 8, 7, 6, 5, 4, 3, 2)
-
     primeiro = calcular_digito_cnpj(
-        cnpj[:12], pesos_primeiro_digito
+        cnpj[:12], (5, 4, 3, 2, 9, 8, 7, 6, 5, 4, 3, 2)
     )
     segundo = calcular_digito_cnpj(
-        cnpj[:12] + primeiro, pesos_segundo_digito
+        cnpj[:12] + primeiro, (6, 5, 4, 3, 2, 9, 8, 7, 6, 5, 4, 3, 2)
     )
-
     return cnpj[-2:] == primeiro + segundo
+
+
+def validar_cnpj(valor: str) -> bool:
+    return _cnpj_estruturalmente_valido(normalizar_cnpj(valor))
 
 
 def validar_cpf(valor: str) -> bool:
@@ -250,6 +317,28 @@ def validar_chave_pix(valor: str) -> bool:
     ))
 
 
+def validar_cep(valor: str) -> bool:
+    digitos = normalizar_digitos(valor)
+    return len(digitos) == 8 and len(set(digitos)) > 1
+
+
+def validar_cnh(valor: str) -> bool:
+    digitos = normalizar_digitos(valor)
+    return len(digitos) == 11 and len(set(digitos)) > 1
+
+
+def validar_titulo(valor: str) -> bool:
+    digitos = normalizar_digitos(valor)
+    return 11 <= len(digitos) <= 12 and len(set(digitos)) > 1
+
+
+def validar_pis_nis(valor: str) -> bool:
+    # A checagem estrutural basta: o rótulo já evita confundir com protocolo,
+    # e um dígito verificador corrompido pelo OCR não pode virar falso negativo.
+    digitos = normalizar_digitos(valor)
+    return len(digitos) == 11 and len(set(digitos)) > 1
+
+
 def extrair_emails_provaveis(texto: str) -> list[dict]:
     """E-mails sem '@' legível. 'valor_ocr' é EXATAMENTE o que o OCR leu."""
     achados = []
@@ -290,6 +379,16 @@ def extrair_cpfs_validos(texto: str) -> list[str]:
     ))
 
 
+def extrair_cpfs_invalidos(texto: str) -> list[str]:
+    """CPFs rotulados reprovados no dígito verificador, para revisão humana."""
+    candidatos = (
+        m.group("valor") for m in PADRAO_CPF_INVALIDO.finditer(texto)
+    )
+    return list(dict.fromkeys(
+        valor for valor in candidatos if not validar_cpf(valor)
+    ))
+
+
 def extrair_cnpjs_validos(texto: str) -> list[str]:
     candidatos = [
         m.group(0)
@@ -314,6 +413,37 @@ def extrair_emails_reparados(texto: str) -> list[dict]:
             "revisar": True,
         })
     return achados
+
+
+def extrair_emails_quebrados(texto: str) -> list[dict]:
+    """Reúne e-mails partidos em duas linhas, preservando os pedaços brutos.
+
+    'valor' é o endereço completo (usado na confirmação e na escolha).
+    'original' são só as partes do e-mail, com a quebra original: o ruído de
+    outra coluna entre elas fica de fora para não censurar campo alheio.
+    """
+    achados = []
+    for m in PADRAO_EMAIL_QUEBRADO.finditer(texto):
+        local = m.group("local")
+        dominio = m.group("dominio")
+        continuacao = m.group("continuacao")
+        valor = f"{local}@{dominio}{continuacao}"
+        if PADRAO_EMAIL.fullmatch(valor) is None:
+            continue
+        if PADRAO_EMAIL.fullmatch(f"{local}@{dominio}") is not None:
+            continue
+        separador = texto[m.end("local"):m.start("dominio")]
+        achados.append({
+            "valor": valor,
+            "original": (
+                local + separador + dominio
+                + m.group("quebra") + continuacao
+            ),
+            "inicio": m.start(),
+            "fim": m.end(),
+        })
+    return list({achado["valor"]: achado for achado in achados}.values())
+
 
 def extrair_numeros_oficio(texto: str) -> list[str]:
     numeros = PADRAO_OFICIO.findall(texto)
@@ -366,6 +496,29 @@ def extrair_chaves_pix(texto: str) -> list[str]:
     return list(dict.fromkeys(v for v in achados if validar_chave_pix(v)))
 
 
+def extrair_ceps(texto: str) -> list[str]:
+    achados = (
+        m.group("rotulo") or m.group("sem_rotulo")
+        for m in PADRAO_CEP.finditer(texto)
+    )
+    return list(dict.fromkeys(v for v in achados if validar_cep(v)))
+
+
+def extrair_cnhs(texto: str) -> list[str]:
+    achados = (m.group("valor") for m in PADRAO_CNH.finditer(texto))
+    return list(dict.fromkeys(v for v in achados if validar_cnh(v)))
+
+
+def extrair_titulos(texto: str) -> list[str]:
+    achados = (m.group("valor") for m in PADRAO_TITULO.finditer(texto))
+    return list(dict.fromkeys(v for v in achados if validar_titulo(v)))
+
+
+def extrair_pis_nis(texto: str) -> list[str]:
+    achados = (m.group("valor") for m in PADRAO_PIS_NIS.finditer(texto))
+    return list(dict.fromkeys(v for v in achados if validar_pis_nis(v)))
+
+
 def remover_colisoes(confirmados: set[tuple[str, str]]) -> set[tuple[str, str]]:
     """Um mesmo número não pode ser CNPJ e cartão ao mesmo tempo."""
     cnpjs = {valor for tipo, valor in confirmados if tipo == "CNPJ"}
@@ -379,6 +532,7 @@ def extrair_evidencias(texto: str):
     return {
         "emails": extrair_emails(texto),
         "emails_reparados": extrair_emails_reparados(texto),
+        "emails_quebrados": extrair_emails_quebrados(texto),
         "cartoes_credito_validados": extrair_cartoes_validos(texto),
         "numeros_de_oficio": extrair_numeros_oficio(texto),
         "cpfs_validos": extrair_cpfs_validos(texto),
@@ -389,4 +543,8 @@ def extrair_evidencias(texto: str):
         "agencias_bancarias": extrair_agencias(texto),
         "contas_bancarias": extrair_contas(texto),
         "chaves_pix": extrair_chaves_pix(texto),
+        "ceps": extrair_ceps(texto),
+        "cnhs": extrair_cnhs(texto),
+        "titulos": extrair_titulos(texto),
+        "pis_nis": extrair_pis_nis(texto),
     }

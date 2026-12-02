@@ -3,6 +3,8 @@ import re
 from presidio_analyzer import AnalyzerEngine, Pattern, PatternRecognizer
 from presidio_analyzer.nlp_engine import NlpEngineProvider
 
+from campos import e_rotulo_conhecido, e_rotulo_sozinho, separar_rotulo
+from ocr import verificar_tamanho_texto
 from regex_parser import *
 
 config = {
@@ -163,6 +165,23 @@ reconhecedor_pix = PatternRecognizer(
 )
 analisador.registry.add_recognizer(reconhecedor_pix)
 
+# Os quatro documentos adicionais usam exatamente os mesmos padrões do
+# regex_parser: a detecção só confirma quando as duas camadas concordam.
+for nome_entidade, padrao, contexto in (
+    ("BR_CEP", PADRAO_CEP, ["cep", "endereco", "endereço", "postal", "logradouro"]),
+    ("BR_CNH", PADRAO_CNH, ["cnh", "habilitacao", "habilitação", "motorista"]),
+    ("BR_TITULO", PADRAO_TITULO, ["titulo", "título", "eleitor", "eleitoral"]),
+    ("BR_PIS_NIS", PADRAO_PIS_NIS, ["pis", "pasep", "nis", "nit", "social"]),
+):
+    analisador.registry.add_recognizer(
+        PatternRecognizer(
+            supported_entity=nome_entidade,
+            supported_language="pt",
+            patterns=[Pattern(name=nome_entidade.lower(), regex=padrao.pattern, score=0.5)],
+            context=contexto,
+        )
+    )
+
 
 # Rótulos de telefone na mesma linha: um número com DDD também pode passar no
 # Luhn quando tem 13 dígitos, então a validação matemática sozinha não basta.
@@ -173,6 +192,7 @@ ROTULO_TELEFONE = re.compile(
 
 
 def analisar_texto(texto: str):
+    verificar_tamanho_texto(texto)
     resultados = analisador.analyze(
         text=texto,
         language="pt",
@@ -188,6 +208,10 @@ def analisar_texto(texto: str):
             "BR_AGENCIA",
             "BR_CONTA",
             "BR_PIX",
+            "BR_CEP",
+            "BR_CNH",
+            "BR_TITULO",
+            "BR_PIS_NIS",
         ],
     )
     resultados_validos = []
@@ -232,6 +256,108 @@ def analisar_texto(texto: str):
             ):
                 continue
 
+        if resultado.entity_type in (
+            "BR_CEP", "BR_CNH", "BR_TITULO", "BR_PIS_NIS",
+        ):
+            padrao, validar = {
+                "BR_CEP": (PADRAO_CEP, validar_cep),
+                "BR_CNH": (PADRAO_CNH, validar_cnh),
+                "BR_TITULO": (PADRAO_TITULO, validar_titulo),
+                "BR_PIS_NIS": (PADRAO_PIS_NIS, validar_pis_nis),
+            }[resultado.entity_type]
+            correspondencia = padrao.search(trecho)
+            if not correspondencia:
+                continue
+            if resultado.entity_type == "BR_CEP":
+                valor = (
+                    correspondencia.group("rotulo")
+                    or correspondencia.group("sem_rotulo")
+                )
+            else:
+                valor = correspondencia.group("valor")
+            if not validar(valor):
+                continue
+
         resultados_validos.append(resultado)
 
     return resultados_validos
+
+
+# O NER é o modelo local de idioma já instalado: nada sai do servidor e nenhum
+# nome de provedor/modelo é devolvido na resposta da API.
+TIPOS_NER = {"PERSON": "NOME_PESSOA", "LOCATION": "LOCALIZACAO"}
+
+
+def _limpar_entidade_local(
+    trecho: str,
+    texto: str,
+    inicio: int,
+    fim: int,
+) -> str | None:
+    """Extrai só o valor de uma entidade do NER, nunca o rótulo.
+
+    O NER às vezes devolve o nome do campo ("Peso", "Altura"), junta a linha
+    seguinte ("Maria...\\nCPF") ou uma sigla de duas letras. Nada disso é dado
+    suficiente para censurar: o valor é o que sobra depois do rótulo.
+    """
+    primeira = (trecho or "").split("\n", 1)[0]
+    linha = primeira.strip()
+    if not linha:
+        return None
+
+    # Um trecho multi-linha é cortado na primeira linha: a linha seguinte pode
+    # ser o rótulo de outro campo, não continuação do nome.
+    deslocamento = len(primeira) - len(primeira.lstrip())
+    inicio_linha = inicio + deslocamento
+    fim_linha = inicio_linha + len(linha)
+
+    separado = separar_rotulo(linha)
+    if separado is not None:
+        rotulo, valor, _ = separado
+        # Campo conhecido já é tratado pelo extrator de campos; repetir aqui
+        # criaria uma sugestão com o tipo errado.
+        if e_rotulo_conhecido(rotulo):
+            return None
+        linha = valor
+    elif e_rotulo_sozinho(linha, texto, inicio_linha, fim_linha):
+        return None
+
+    linha = linha.strip(" \t.,;:")
+    if not re.search(r"[^\W\d_]", linha, re.UNICODE):
+        return None
+    # Siglas de duas letras são ambíguas demais para virar sugestão; o campo
+    # rotulado (ex.: "Estado: PE") continua sendo confirmado pelo extrator.
+    if len(re.sub(r"[^\w]", "", linha, flags=re.UNICODE)) < 3:
+        return None
+    if e_rotulo_conhecido(linha):
+        return None
+    return linha
+
+
+def analisar_entidades_locais(texto: str) -> list[dict]:
+    """Pessoas e lugares vistos localmente, apenas para revisão humana."""
+    verificar_tamanho_texto(texto)
+    resultados = analisador.analyze(
+        text=texto,
+        language="pt",
+        entities=list(TIPOS_NER),
+    )
+    limpas = []
+    for resultado in resultados:
+        if resultado.entity_type not in TIPOS_NER:
+            continue
+        valor = _limpar_entidade_local(
+            texto[resultado.start:resultado.end],
+            texto,
+            resultado.start,
+            resultado.end,
+        )
+        if valor is None:
+            continue
+        limpas.append(
+            {
+                "tipo": TIPOS_NER[resultado.entity_type],
+                "dado": valor,
+            }
+        )
+    return limpas

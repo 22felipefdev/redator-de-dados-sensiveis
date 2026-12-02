@@ -13,7 +13,6 @@ Exemplos:
 A chave vem de IA_API_KEY (ou OPENROUTER_API_KEY, para compatibilidade).
 """
 import argparse
-import os
 import sys
 import time
 from pathlib import Path
@@ -32,11 +31,11 @@ TEXTO_TESTE = (
     "ATESTADO MEDICO\n\n"
     "Eu, Dr. Carlos Alberto Souza, CRM 12345, atesto que o paciente Jose da Silva, "
     "nascido em 12/05/1990, compareceu a consulta no dia 10/11/2026. Relata dor "
-    "toracica persistente ha tres semanas, com diagnostico de hipertensao arterial "
-    "e diabetes tipo 2. Em uso de metformina 850mg e losartana 50mg. Orientado a "
+    "toracica persistente ha tres semanas, com diagnostico de <condicao> "
+    "e uso de <medicamento> <dose>. Orientado a "
     "manter dieta, praticar atividade fisica e retornar em 30 dias. Nega tabagismo, "
-    "etilismo e cirurgias anteriores. Exames laboratoriais demonstram glicemia "
-    "elevada. Solicito acompanhamento nutricional e cardiologico. Este documento "
+    "etilismo e cirurgias anteriores. Exames laboratoriais demonstram <achado> "
+    "elevado. Solicito acompanhamento nutricional e cardiologico. Este documento "
     "e valido por 60 dias."
 )
 

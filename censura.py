@@ -5,11 +5,32 @@ import zlib
 import pdfplumber
 import pikepdf
 import pytesseract
-from PIL import Image, ImageDraw, ImageOps
+from PIL import Image, ImageDraw, ImageFont, ImageOps
 
 from detector import identificar_dados_sensiveis
+from ocr import (
+    IDIOMA,
+    PSM_DETECCAO,
+    RESOLUCAO_DPI,
+    conferir_orcamento_rasterizacao,
+    configuracao_tesseract,
+    rasterizar_pagina,
+    texto_nativo_permitido,
+    verificar_tamanho_pagina,
+)
+from prazo import chamar_tesseract, verificar as verificar_prazo
 from presidio_detector import analisar_texto
-from regex_parser import extrair_evidencias
+from regex_parser import QUEBRA_LINHA, extrair_evidencias
+
+
+# Margem do retângulo preto (~2 pt), equivalente à anterior de 4 px a 144 DPI.
+MARGEM_PX = round(2 * RESOLUCAO_DPI / 72)
+# "mascarar" mantém visível só o fim da última palavra do dado.
+FRACAO_VISIVEL = 0.25
+# Rótulo escrito dentro da tarja quando o dado foi removido por completo.
+# Tamanho fixo: garante que o OCR consiga ler o rótulo em qualquer documento.
+ESPACO_ROTULO = 2
+TAMANHO_ROTULO = 18
 
 
 class CensuraNaoVerificadaError(ValueError):
@@ -57,7 +78,7 @@ def _alvos_confirmados(texto: str) -> list[set[str]]:
 
 def _alvos_selecionados(
     texto: str, itens: list[dict]
-) -> tuple[list[set[str]], set[str]]:
+) -> tuple[list[set[str]], set[str], list[str], list[str]]:
     """Converte a escolha do cliente em alvos de censura.
 
     Item confirmado por regex/Presidio entra com todos os formatos do valor.
@@ -72,13 +93,19 @@ def _alvos_selecionados(
 
     alvos: list[set[str]] = []
     literais: set[str] = set()
+    modos: list[str] = []
+    tipos: list[str] = []
     for selecao in itens:
-        item = confirmados.get((selecao["dado"], selecao.get("tipo", "")))
+        modo = selecao.get("modo", "remover")
+        tipo = selecao.get("tipo", "")
+        item = confirmados.get((selecao["dado"], tipo))
         if item is not None:
             candidatos = {item.dado}
             if item.original:
                 candidatos.add(item.original)
             alvos.append(_variantes(candidatos))
+            modos.append(modo)
+            tipos.append(tipo)
             continue
         literal = selecao["dado"]
         if literal not in texto:
@@ -86,15 +113,18 @@ def _alvos_selecionados(
                 "Um item selecionado não pôde ser localizado no arquivo."
             )
         alvos.append(_variantes({literal}))
+        modos.append(modo)
+        tipos.append(tipo)
         literais.add(_normalizar(literal))
-    return alvos, literais
+    return alvos, literais, modos, tipos
 
 
 def _palavras_ocr(imagem: Image.Image) -> list[dict]:
-    dados = pytesseract.image_to_data(
+    dados = chamar_tesseract(
+        pytesseract.image_to_data,
         imagem,
-        lang="por",
-        config="--oem 3 --psm 11",
+        lang=IDIOMA,
+        config=configuracao_tesseract(PSM_DETECCAO),
         output_type=pytesseract.Output.DICT,
     )
     palavras = []
@@ -116,6 +146,37 @@ def _palavras_ocr(imagem: Image.Image) -> list[dict]:
                 ),
             }
         )
+    return palavras
+
+
+def _palavras_nativas(
+    pagina, resolucao: int = RESOLUCAO_DPI
+) -> list[dict]:
+    """Palavras do texto nativo do PDF, já na escala do raster.
+
+    O OCR troca '@' por letras e pode inserir caracteres (ex.:
+    ``mariana.almeidaQiexamepl``). Quando o PDF traz texto nativo, as caixas
+    exatas vêm dele. A chave de linha tem outro formato das usadas pelo OCR
+    para que as duas origens nunca sejam concatenadas na mesma linha.
+    """
+    fator = resolucao / 72
+    palavras = []
+    for item in pagina.extract_words():
+        texto = (item.get("text") or "").strip()
+        if not texto:
+            continue
+        esquerda = float(item["x0"]) * fator
+        topo = float(item["top"]) * fator
+        direita = float(item["x1"]) * fator
+        baixo = float(item["bottom"]) * fator
+        palavras.append({
+            "texto": texto,
+            "x": round(esquerda),
+            "y": round(topo),
+            "largura": round(direita - esquerda),
+            "altura": round(baixo - topo),
+            "linha": ("nativo", round(float(item["top"]), 1)),
+        })
     return palavras
 
 
@@ -142,10 +203,11 @@ def _sobrou(texto_final: str, alvos: list[set[str]], literais: set[str]) -> bool
 def _verificar_raster(
     imagem: Image.Image, alvos: list[set[str]], literais: set[str]
 ) -> None:
-    texto = pytesseract.image_to_string(
+    texto = chamar_tesseract(
+        pytesseract.image_to_string,
         imagem,
-        lang="por",
-        config="--oem 3 --psm 11",
+        lang=IDIOMA,
+        config=configuracao_tesseract(PSM_DETECCAO),
     )
     if _sobrou(texto, alvos, literais):
         raise CensuraNaoVerificadaError(
@@ -153,8 +215,97 @@ def _verificar_raster(
         )
 
 
-def _caixas_correspondentes(palavras: list[dict], alvo: str) -> list[tuple[int, int, int, int]]:
-    normalizado = _normalizar(alvo)
+def _pagina_em_branco(imagem: Image.Image) -> bool:
+    """Página sem tinta não pode esconder dado algum, mesmo sem OCR."""
+    return ImageOps.grayscale(imagem).getextrema()[0] >= 250
+
+
+_MARCADOR_PAGINA = re.compile(r"\[Página (\d+)\]\s*\n")
+
+
+def _textos_por_pagina(texto: str) -> dict[int, str]:
+    """Separa o texto extraído pelos marcadores `[Página N]` do OCR."""
+    marcadores = list(_MARCADOR_PAGINA.finditer(texto))
+    paginas = {}
+    for indice, marcador in enumerate(marcadores):
+        fim = (
+            marcadores[indice + 1].start()
+            if indice + 1 < len(marcadores)
+            else len(texto)
+        )
+        paginas[int(marcador.group(1))] = texto[marcador.end():fim]
+    return paginas
+
+
+def _linhas_das_palavras(palavras: list[dict]) -> str:
+    """Reconstrói as linhas lidas, para contar como o OCR as enxergou."""
+    linhas: dict[tuple, list[str]] = {}
+    for palavra in palavras:
+        linhas.setdefault(palavra["linha"], []).append(palavra["texto"])
+    return "\n".join("".join(textos) for textos in linhas.values())
+
+
+def _ocorrencias(texto: str, alternativas) -> int:
+    """Maior número de ocorrências completas de uma variante do alvo.
+
+    Linhas são contadas separadamente: um trecho partido só conta quando todos
+    os segmentos aparecem. Variantes do mesmo valor nunca são somadas, para
+    que a forma crua e a formatada não infligem a exigência de caixas.
+    """
+    linhas = [_normalizar(linha) for linha in re.split(QUEBRA_LINHA, texto)]
+    melhor = 0
+    for alternativa in alternativas:
+        segmentos = [
+            parte for parte in re.split(QUEBRA_LINHA, alternativa) if parte.strip()
+        ]
+        if not segmentos:
+            continue
+        contagens = [
+            sum(linha.count(_normalizar(segmento)) for linha in linhas)
+            for segmento in segmentos
+        ]
+        melhor = max(melhor, min(contagens))
+    return melhor
+
+
+def _segmentos_por_ocorrencia(alternativas) -> int:
+    """Quantas caixas uma ocorrência ocupa quando a quebra divide linhas."""
+    return max(
+        1,
+        max(
+            (
+                len([p for p in re.split(QUEBRA_LINHA, a) if p.strip()])
+                for a in alternativas
+            ),
+            default=1,
+        ),
+    )
+
+
+def _exigir_ocorrencias_com_caixa(
+    numero_pagina: int,
+    fontes: list[str],
+    alvos: list[set[str]],
+    caixas_alvos: list[list[tuple[int, int, int, int]]],
+) -> None:
+    """Falha fechado quando a página mostra mais ocorrências do que caixas."""
+    for numero, alternativas in enumerate(alvos):
+        por_ocorrencia = _segmentos_por_ocorrencia(alternativas)
+        vistas = max(
+            (_ocorrencias(fonte, alternativas) for fonte in fontes), default=0
+        )
+        if vistas * por_ocorrencia > len(caixas_alvos[numero]):
+            raise CensuraNaoVerificadaError(
+                f"Página {numero_pagina}: há ocorrências do item selecionado "
+                "sem caixa correspondente."
+            )
+
+
+def _caixas_de_linha(
+    palavras: list[dict], trecho: str
+) -> list[tuple[int, int, int, int]]:
+    """Caixas de um trecho que cabe em uma única linha do OCR."""
+    normalizado = _normalizar(trecho)
     if not normalizado:
         return []
 
@@ -182,9 +333,220 @@ def _caixas_correspondentes(palavras: list[dict], alvo: str) -> list[tuple[int, 
     return caixas
 
 
+def _caixas_correspondentes(
+    palavras: list[dict], alvo: str
+) -> list[tuple[int, int, int, int]]:
+    """Localiza um alvo, inclusive quando a quebra o partiu em duas linhas.
+
+    Cada segmento precisa ser encontrado. Se faltar algum, o alvo inteiro é
+    considerado não localizado e a censura falha fechada, em vez de deixar
+    metade do dado visível no arquivo.
+    """
+    segmentos = [
+        parte for parte in re.split(QUEBRA_LINHA, alvo) if parte.strip()
+    ]
+    if len(segmentos) <= 1:
+        return _caixas_de_linha(palavras, alvo)
+
+    caixas = []
+    for segmento in segmentos:
+        encontradas = _caixas_de_linha(palavras, segmento)
+        if not encontradas:
+            return []
+        caixas.extend(encontradas)
+    return caixas
+
+
+# Rótulos genéricos: nunca nomeiam a condição ou o produto encontrados.
+_ROTULOS_TIPO = {
+    "CPF": "aqui havia um CPF",
+    "CNPJ": "aqui havia um CNPJ",
+    "RG": "aqui havia um RG",
+    "E-mail": "aqui havia um e-mail",
+    "Telefone": "aqui havia um telefone",
+    "TELEFONE": "aqui havia um telefone",
+    "Data de nascimento": "aqui havia uma data de nascimento",
+    "DATA_NASCIMENTO": "aqui havia uma data de nascimento",
+    "Número de ofício": "aqui havia um número de ofício",
+    "Cartão de crédito": "aqui havia um cartão de crédito",
+    "Agência bancária": "aqui havia uma agência bancária",
+    "Conta bancária": "aqui havia uma conta bancária",
+    "Chave PIX": "aqui havia uma chave PIX",
+    "NOME_PESSOA": "aqui havia um nome",
+    "ENDERECO": "aqui havia um endereço",
+    "SAUDE": "aqui havia um dado de saúde",
+    "RELIGIAO": "aqui havia uma religião",
+    "POLITICA": "aqui havia uma opinião política",
+    "SINDICATO": "aqui havia uma filiação sindical",
+    "SEXUALIDADE": "aqui havia um dado sobre vida sexual",
+    "ORIENTACAO_SEXUAL": "aqui havia uma orientação sexual",
+    "PLANEJAMENTO_FAMILIAR": "aqui havia um dado de planejamento familiar",
+    "GENETICO_BIOMETRICO": "aqui havia um dado genético ou biométrico",
+    "ETNIA_RACA": "aqui havia uma origem étnica ou racial",
+    "FILIACAO": "aqui havia uma filiação",
+    "MENOR_IDADE": "aqui havia uma menoridade",
+    "SEXO": "aqui havia o sexo",
+    "REGISTRO_PROFISSIONAL": "aqui havia um registro profissional",
+    "PLANO_SAUDE": "aqui havia um plano de saúde",
+    "ESTADO_CIVIL": "aqui havia o estado civil",
+}
+_ROTULOS = {chave.casefold(): valor for chave, valor in _ROTULOS_TIPO.items()}
+_FONTES_ROTULO = (
+    "DejaVuSans.ttf",
+    "arial.ttf",
+    r"C:\Windows\Fonts\arial.ttf",
+    "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf",
+)
+
+
+def _rotulo_de(tipo: str) -> str:
+    """Texto curto que diz o tipo removido, sem revelar o valor."""
+    return _ROTULOS.get((tipo or "").strip().casefold(), "aqui havia um dado sensível")
+
+
+def _fonte_rotulo(tamanho: int):
+    for nome in _FONTES_ROTULO:
+        try:
+            return ImageFont.truetype(nome, tamanho)
+        except OSError:
+            continue
+    return ImageFont.load_default()
+
+
+def _caixa_texto(desenho, texto: str, fonte) -> tuple[int, int, tuple[int, ...]]:
+    try:
+        bbox = desenho.textbbox((0, 0), texto, font=fonte)
+    except AttributeError:  # Pillow antigo
+        largura, altura = desenho.textsize(texto, font=fonte)
+        bbox = (0, 0, largura, altura)
+    return bbox[2] - bbox[0], bbox[3] - bbox[1], bbox
+
+
+def _quebrar_rotulo(desenho, texto: str, fonte, largura: int) -> list[str]:
+    """Distribui as palavras do rótulo em linhas que caibam na tarja."""
+    linhas: list[str] = []
+    atual = ""
+    for palavra in texto.split():
+        candidata = f"{atual} {palavra}".strip()
+        if atual and _caixa_texto(desenho, candidata, fonte)[0] > largura:
+            linhas.append(atual)
+            atual = palavra
+        else:
+            atual = candidata
+    if atual:
+        linhas.append(atual)
+    return linhas
+
+
+def _escrever_rotulo(
+    desenho: ImageDraw.ImageDraw,
+    caixa: tuple[int, int, int, int],
+    tipo: str,
+    margem: int,
+) -> None:
+    """Escreve o rótulo dentro da tarja, com altura mínima legível."""
+    esquerda, topo, direita, baixo = caixa
+    largura = direita - esquerda - 2 * ESPACO_ROTULO
+    if largura <= 0:
+        return
+
+    texto = _rotulo_de(tipo)
+    fonte = _fonte_rotulo(TAMANHO_ROTULO)
+    linhas = _quebrar_rotulo(desenho, texto, fonte, largura)
+    if any(_caixa_texto(desenho, linha, fonte)[0] > largura for linha in linhas):
+        return
+
+    # O espaçamento entre linhas evita que ascendentes e descendentes se toquem.
+    altura_linha = round(_caixa_texto(desenho, "Ag", fonte)[1] * 1.3)
+    altura_texto = altura_linha * len(linhas)
+    # A tarja cresce só o necessário para todas as linhas ficarem legíveis.
+    extra = max(0, (altura_texto + 2 * ESPACO_ROTULO - (baixo - topo)) // 2)
+    desenho.rectangle(
+        (
+            esquerda - margem,
+            topo - margem - extra,
+            direita + margem,
+            baixo + margem + extra,
+        ),
+        fill="black",
+    )
+    y = topo - extra + ESPACO_ROTULO
+    for linha in linhas:
+        largura_linha, _, bbox = _caixa_texto(desenho, linha, fonte)
+        x = esquerda + (largura - largura_linha) // 2 - bbox[0]
+        desenho.text((x, y - bbox[1]), linha, font=fonte, fill="white")
+        y += altura_linha
+
+
+def _cobrir_caixa(
+    desenho: ImageDraw.ImageDraw,
+    caixa: tuple[int, int, int, int],
+    modo: str,
+    margem: int,
+) -> None:
+    """Cobre a caixa; em 'mascarar', deixa o fim da última palavra visível."""
+    esquerda, topo, direita, baixo = caixa
+    if modo == "mascarar":
+        largura = direita - esquerda
+        visivel = round(largura * FRACAO_VISIVEL)
+        if 0 < visivel < largura:
+            desenho.rectangle(
+                (
+                    esquerda - margem,
+                    topo - margem,
+                    direita - visivel,
+                    baixo + margem,
+                ),
+                fill="black",
+            )
+            return
+    # Nível desconhecido também cai na remoção completa (fail-safe).
+    desenho.rectangle(
+        (
+            esquerda - margem,
+            topo - margem,
+            direita + margem,
+            baixo + margem,
+        ),
+        fill="black",
+    )
+
+
+def _cobrir_grupo(
+    desenho: ImageDraw.ImageDraw,
+    caixas: list[tuple[int, int, int, int]],
+    modo: str,
+    margem: int,
+    tipo: str = "",
+) -> None:
+    """Em 'mascarar', só a última caixa guarda a direita visível.
+
+    Na remoção completa, a maior caixa recebe o rótulo do tipo de dado.
+    """
+    if not caixas:
+        return
+    if modo == "mascarar":
+        final = max(caixas, key=lambda caixa: (caixa[1], caixa[0]))
+        for caixa in caixas:
+            _cobrir_caixa(
+                desenho,
+                caixa,
+                "mascarar" if caixa == final else "remover",
+                margem,
+            )
+        return
+    for caixa in caixas:
+        _cobrir_caixa(desenho, caixa, modo, margem)
+    maior = max(
+        caixas,
+        key=lambda caixa: (caixa[2] - caixa[0]) * (caixa[3] - caixa[1]),
+    )
+    _escrever_rotulo(desenho, maior, tipo, margem)
+
+
 def censurar_imagem(conteudo: bytes, texto: str, itens: list[dict]) -> bytes:
     """Censura a imagem só onde havia item selecionado pelo cliente."""
-    alvos, literais = _alvos_selecionados(texto, itens)
+    alvos, literais, modos, tipos = _alvos_selecionados(texto, itens)
     if not alvos:
         raise CensuraNaoVerificadaError(
             "Nenhum dado selecionado para censurar."
@@ -194,7 +556,7 @@ def censurar_imagem(conteudo: bytes, texto: str, itens: list[dict]) -> bytes:
         imagem = ImageOps.exif_transpose(aberta).convert("RGB")
         palavras = _palavras_ocr(imagem)
         desenho = ImageDraw.Draw(imagem)
-        for alternativas in alvos:
+        for numero, alternativas in enumerate(alvos):
             caixas = [
                 caixa
                 for alvo in alternativas
@@ -204,11 +566,7 @@ def censurar_imagem(conteudo: bytes, texto: str, itens: list[dict]) -> bytes:
                 raise CensuraNaoVerificadaError(
                     "Um dado confirmado não pôde ser localizado na imagem."
                 )
-            for esquerda, topo, direita, baixo in caixas:
-                desenho.rectangle(
-                    (esquerda - 3, topo - 3, direita + 3, baixo + 3),
-                    fill="black",
-                )
+            _cobrir_grupo(desenho, caixas, modos[numero], 3, tipos[numero])
         _verificar_raster(imagem, alvos, literais)
 
         saida = io.BytesIO()
@@ -216,9 +574,142 @@ def censurar_imagem(conteudo: bytes, texto: str, itens: list[dict]) -> bytes:
         return saida.getvalue()
 
 
-RESOLUCAO_DPI = 300
-# Margem do retângulo preto (~2 pt), equivalente à anterior de 4 px a 144 DPI.
-MARGEM_PX = round(2 * RESOLUCAO_DPI / 72)
+def _remover_chaves(dicionario, chaves: tuple[str, ...]) -> None:
+    for chave in chaves:
+        if chave in dicionario:
+            del dicionario[chave]
+
+
+# Chaves que só existem para carregar arquivo associado ao documento.
+_CHAVES_ANEXO = ("/AF", "/Names", "/EmbeddedFiles")
+_TIPOS_ANEXO = (pikepdf.Name("/Filespec"), pikepdf.Name("/EmbeddedFile"))
+
+
+def _e_arquivo_associado(objeto) -> bool:
+    """Objeto que é (ou guarda) arquivo embutido: filespec ou fluxo `EF`."""
+    if not isinstance(objeto, (pikepdf.Dictionary, pikepdf.Stream)):
+        return False
+    return objeto.get("/Type") in _TIPOS_ANEXO or "/EF" in objeto
+
+
+def _remover_anexos(objeto, visitados: set[tuple[int, int]]) -> None:
+    """Varre o grafo de objetos removendo anexo e toda referência a ele.
+
+    Catálogo, páginas e qualquer objeto alcançável passam por aqui; ciclo
+    é cortado por `visitados`. O que ficar sem referência não é gravado
+    pelo pikepdf na saída.
+    """
+    if isinstance(objeto, pikepdf.Array):
+        for indice in range(len(objeto) - 1, -1, -1):
+            item = objeto[indice]
+            if _e_arquivo_associado(item):
+                del objeto[indice]
+            else:
+                _remover_anexos(item, visitados)
+        return
+    if not isinstance(objeto, (pikepdf.Dictionary, pikepdf.Stream)):
+        return
+    gen = tuple(objeto.objgen)
+    if gen != (0, 0):
+        if gen in visitados:
+            return
+        visitados.add(gen)
+    for chave in list(objeto.keys()):
+        if chave in _CHAVES_ANEXO:
+            del objeto[chave]
+            continue
+        valor = objeto[chave]
+        if _e_arquivo_associado(valor):
+            del objeto[chave]
+            continue
+        _remover_anexos(valor, visitados)
+
+
+def _exigir_sem_anexo(conteudo: bytes) -> None:
+    """Pós-verificação: saída com arquivo associado não é devolvida.
+
+    Reabre o arquivo gravado e anda pelo grafo a partir do catálogo;qualquer `/AF`, árvore de nomes de anexos, filespec ou fluxo `EF`
+    alcançável barra a entrega com falha fechada.
+    """
+    with pikepdf.open(io.BytesIO(conteudo)) as pdf:
+        achados: list[str] = []
+        visitados: set[tuple[int, int]] = set()
+
+        def andar(objeto, caminho: str) -> None:
+            if isinstance(objeto, pikepdf.Array):
+                for indice, item in enumerate(objeto):
+                    andar(item, f"{caminho}[{indice}]")
+                return
+            if not isinstance(objeto, (pikepdf.Dictionary, pikepdf.Stream)):
+                return
+            gen = tuple(objeto.objgen)
+            if gen != (0, 0):
+                if gen in visitados:
+                    return
+                visitados.add(gen)
+            tipo = objeto.get("/Type")
+            if tipo in _TIPOS_ANEXO:
+                achados.append(f"{caminho} {tipo}")
+            if "/EF" in objeto:
+                achados.append(f"{caminho}/EF")
+            for chave in objeto.keys():
+                if chave in _CHAVES_ANEXO:
+                    achados.append(f"{caminho}/{chave}")
+                andar(objeto[chave], f"{caminho}/{chave}")
+
+        andar(pdf.Root, "")
+    if achados:
+        raise CensuraNaoVerificadaError(
+            "A verificação final encontrou arquivo associado na saída."
+        )
+
+
+def _limpar_pdf(saida: pikepdf.Pdf) -> None:
+    """Remove objetos que podem guardar dados fora do conteúdo visível.
+
+    Vale para o documento inteiro e para cada página copiada sem alvo:
+    metadata, XMP, anexos/nomes, anotações, formulários e ações automáticas.
+    Anexos associados (`/AF`, filespecs, fluxos embutidos) são varridos
+    recursivamente no grafo inteiro. Páginas rasterizadas já nascem vazias
+    em `_inserir_raster`.
+    """
+    for chave in list(saida.docinfo.keys()):
+        del saida.docinfo[chave]
+    _remover_chaves(
+        saida.Root,
+        (
+            "/Names",         # anexos e JavaScript embutido
+            "/AcroForm",      # campos de formulário, inclusive ocultos
+            "/OpenAction",
+            "/AA",
+            "/Outlines",      # títulos de marcadores podem conter dados
+            "/Metadata",      # XMP
+            "/Dests",
+            "/JavaScript",
+        ),
+    )
+    for pagina in saida.pages:
+        _remover_chaves(
+            pagina.obj,
+            ("/Annots", "/AA", "/Metadata"),
+        )
+    _remover_anexos(saida.Root, set())
+
+
+def limpar_pdf(conteudo: bytes) -> bytes:
+    """Cópia higienizada para quando nenhum item precisa ser censurado."""
+    with (
+        pikepdf.open(io.BytesIO(conteudo)) as origem,
+        pikepdf.new() as saida,
+    ):
+        for pagina in origem.pages:
+            saida.pages.append(pagina)
+        _limpar_pdf(saida)
+        buffer = io.BytesIO()
+        saida.save(buffer, compress_streams=True)
+        saida_bytes = buffer.getvalue()
+    _exigir_sem_anexo(saida_bytes)
+    return saida_bytes
 
 
 def _inserir_raster(saida: pikepdf.Pdf, imagem: Image.Image) -> None:
@@ -250,14 +741,16 @@ def censurar_pdf(conteudo: bytes, texto: str, itens: list[dict]) -> bytes:
     """Censura o PDF rasterizando só as páginas com item selecionado.
 
     Página sem item selecionado é copiada preservando o texto. A saída é
-    montada do zero com pikepdf e a verificação final cobre também o texto
-    nativo das páginas copiadas, que o OCR não enxerga.
+    montada do zero com pikepdf. O texto nativo entra como caixa e evidência
+    apenas com `PDF_TEXTO_NATIVO=1`; por padrão a página é provada pelo OCR.
     """
-    alvos, literais = _alvos_selecionados(texto, itens)
+    nativo_permitido = texto_nativo_permitido()
+    alvos, literais, modos, tipos = _alvos_selecionados(texto, itens)
     if not alvos:
         raise CensuraNaoVerificadaError(
             "Nenhum dado selecionado para censurar."
         )
+    textos_por_pagina = _textos_por_pagina(texto)
 
     with (
         pdfplumber.open(io.BytesIO(conteudo)) as origem_pdf,
@@ -266,12 +759,20 @@ def censurar_pdf(conteudo: bytes, texto: str, itens: list[dict]) -> bytes:
     ):
         encontrados = [False] * len(alvos)
         textos_verificacao = []
+        # Mesmo orçamento de extrair_texto: rejeita com geometria só, antes
+        # de rasterizar/OCR qualquer página desta via também.
+        conferir_orcamento_rasterizacao(origem_pdf.pages)
 
         for indice, pagina in enumerate(origem_pdf.pages):
-            imagem = (
-                pagina.to_image(resolution=RESOLUCAO_DPI).original.convert("RGB")
-            )
-            palavras = _palavras_ocr(imagem)
+            verificar_prazo()
+            verificar_tamanho_pagina(pagina, indice + 1)
+            imagem = rasterizar_pagina(pagina).convert("RGB")
+            # C1: sem opt-in, a página é tratada como imagem e o nativo não
+            # entra nem como caixa, nem como fonte de verificação.
+            texto_nativo = (pagina.extract_text() or "") if nativo_permitido else ""
+            palavras_nativas = _palavras_nativas(pagina) if nativo_permitido else []
+            palavras_ocr = _palavras_ocr(imagem)
+            palavras = palavras_nativas + palavras_ocr
             caixas_alvos = []
             pagina_marcada = False
             for numero, alternativas in enumerate(alvos):
@@ -285,29 +786,59 @@ def censurar_pdf(conteudo: bytes, texto: str, itens: list[dict]) -> bytes:
                     encontrados[numero] = True
                     pagina_marcada = True
 
+            # O texto extraído, o nativo e as palavras do OCR são fontes
+            # independentes: se alguma vir mais ocorrências do que caixas,
+            # a página copiada estaria deixando dado intacto na saída.
+            _exigir_ocorrencias_com_caixa(
+                indice + 1,
+                [
+                    textos_por_pagina.get(indice + 1, ""),
+                    texto_nativo,
+                    _linhas_das_palavras(palavras_ocr),
+                ],
+                alvos,
+                caixas_alvos,
+            )
+
             if not pagina_marcada:
                 # Página sem alvo: cópia direta, com o texto original intacto.
+                # O texto nativo é exato, mas páginas escaneadas só são provadas
+                # pelo OCR. Sem nenhuma palavra lida numa página com tinta, não há
+                # como afirmar que ela está limpa: falha fechada, sem devolver
+                # o arquivo.
+                if (
+                    pagina.images
+                    and not palavras_ocr
+                    and not _pagina_em_branco(imagem)
+                ):
+                    raise CensuraNaoVerificadaError(
+                        "Uma página escaneada não pôde ser verificada."
+                    )
+                texto_pagina = "\n".join(
+                    [texto_nativo, _linhas_das_palavras(palavras_ocr)]
+                )
+                if pagina.images:
+                    texto_pagina += "\n" + chamar_tesseract(
+                        pytesseract.image_to_string,
+                        imagem,
+                        lang=IDIOMA,
+                        config=configuracao_tesseract(PSM_DETECCAO),
+                    )
+                textos_verificacao.append(texto_pagina)
                 saida.pages.append(origem.pages[indice])
-                textos_verificacao.append(pagina.extract_text() or "")
                 continue
 
             desenho = ImageDraw.Draw(imagem)
-            for caixas in caixas_alvos:
-                for esquerda, topo, direita, baixo in caixas:
-                    desenho.rectangle(
-                        (
-                            esquerda - MARGEM_PX,
-                            topo - MARGEM_PX,
-                            direita + MARGEM_PX,
-                            baixo + MARGEM_PX,
-                        ),
-                        fill="black",
-                    )
+            for numero, caixas in enumerate(caixas_alvos):
+                _cobrir_grupo(
+                    desenho, caixas, modos[numero], MARGEM_PX, tipos[numero]
+                )
             textos_verificacao.append(
-                pytesseract.image_to_string(
+                chamar_tesseract(
+                    pytesseract.image_to_string,
                     imagem,
-                    lang="por",
-                    config="--oem 3 --psm 11",
+                    lang=IDIOMA,
+                    config=configuracao_tesseract(PSM_DETECCAO),
                 )
             )
             _inserir_raster(saida, imagem)
@@ -316,13 +847,18 @@ def censurar_pdf(conteudo: bytes, texto: str, itens: list[dict]) -> bytes:
             raise CensuraNaoVerificadaError(
                 "Um item selecionado não pôde ser localizado no PDF."
             )
-        # O texto nativo das páginas copiadas entra na prova: se um item da
-        # seleção sobreviver lá, a verificação falha e nada é devolvido.
-        if _sobrou("\n".join(textos_verificacao), alvos, literais):
-            raise CensuraNaoVerificadaError(
-                "A verificação final ainda encontrou dados sensíveis."
-            )
+        # Cada página de saída é verificada isoladamente. Um alvo que sobrou
+        # em qualquer página barra o arquivo inteiro e nomeia a página.
+        for numero, texto_verificado in enumerate(textos_verificacao, start=1):
+            if _sobrou(texto_verificado, alvos, literais):
+                raise CensuraNaoVerificadaError(
+                    f"Página {numero}: a verificação final ainda encontrou "
+                    "dados sensíveis."
+                )
 
+        _limpar_pdf(saida)
         buffer = io.BytesIO()
         saida.save(buffer, compress_streams=True)
-        return buffer.getvalue()
+        saida_bytes = buffer.getvalue()
+    _exigir_sem_anexo(saida_bytes)
+    return saida_bytes

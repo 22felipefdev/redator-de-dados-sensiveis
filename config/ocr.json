@@ -1,0 +1,16 @@
+{
+  "versao": "1.0.0",
+  "idioma": "por",
+  "dpi_alvo": 300,
+  "timeout_pagina_s": 60,
+  "oem": 3,
+  "psm_deteccao": 11,
+  "psm_candidatos": [3, 11],
+  "preprocessamento": {
+    "lado_minimo_px": 1800,
+    "escala_maxima": 2.0,
+    "corte_autocontrast": 1,
+    "nitidez": 1.3,
+    "borda_px": 12
+  }
+}

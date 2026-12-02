@@ -1,5 +1,7 @@
+import re
 from dataclasses import dataclass, field
 
+from campos import extrair_campos
 from regex_parser import *
 
 
@@ -10,6 +12,10 @@ TIPOS_E_RISCOS = (
     ("cnpjs_validos", "CNPJ", "alto"),
     ("cartoes_credito_validados", "Cartão de crédito", "alto"),
     ("rgs_rotulados", "RG", "alto"),
+    ("cnhs", "CNH", "alto"),
+    ("titulos", "Título", "alto"),
+    ("pis_nis", "PIS/NIS", "alto"),
+    ("ceps", "CEP", "medio"),
     ("agencias_bancarias", "Agência bancária", "alto"),
     ("contas_bancarias", "Conta bancária", "alto"),
     ("chaves_pix", "Chave PIX", "alto"),
@@ -20,20 +26,39 @@ TIPOS_E_RISCOS = (
 )
 
 
+def _email_confirmada_presidio(valor: str) -> bool:
+    """Confirma o endereço reunido com o mesmo reconhecedor do fluxo normal."""
+    from presidio_detector import analisar_texto
+
+    return any(
+        resultado.entity_type == "EMAIL_ADDRESS"
+        and valor[resultado.start:resultado.end] == valor
+        for resultado in analisar_texto(valor)
+    )
+
+
 @dataclass
 class ItemSensivel:
     dado: str
     tipo: str
     risco: str
+    # Nome do campo quando o valor veio de "rótulo: valor". O rótulo fica
+    # separado do dado: só `dado` pode ser censurado.
+    rotulo: str | None = None
     revisar: bool = False
     # Texto exatamente como o OCR leu. A interface usa para localizar o trecho
     # no PDF e cobri-lo, já que o valor reparado pode não existir no documento.
     original: str | None = None
+    inicio: int | None = None
+    fim: int | None = None
 
 
 @dataclass
 class Relatorio:
     itens: list[ItemSensivel] = field(default_factory=list)
+    # Sugestões locais (NER) ficam fora de `itens`: não são confirmação, não
+    # entram no baseline e nunca chegam pré-marcadas ao cliente.
+    revisar: list[ItemSensivel] = field(default_factory=list)
 
 
 def cruzar_evidencias(texto, evidencias_regex, resultados_presidio):
@@ -52,6 +77,10 @@ def cruzar_evidencias(texto, evidencias_regex, resultados_presidio):
         "BR_AGENCIA": ("agencias_bancarias", normalizar_digitos),
         "BR_CONTA": ("contas_bancarias", normalizar_digitos),
         "BR_PIX": ("chaves_pix", normalizar_digitos),
+        "BR_CEP": ("ceps", normalizar_digitos),
+        "BR_CNH": ("cnhs", normalizar_digitos),
+        "BR_TITULO": ("titulos", normalizar_digitos),
+        "BR_PIS_NIS": ("pis_nis", normalizar_digitos),
     }
     encontrados_presidio = {}
     for resultado in resultados_presidio:
@@ -111,6 +140,13 @@ def cruzar_evidencias(texto, evidencias_regex, resultados_presidio):
         valor for valor in confirmadas.get("chaves_pix", [])
         if normalizar_digitos(valor) not in cpfs
     ]
+    # CNH, título e PIS/NIS têm o mesmo tamanho do CPF. Se o OCR associar o
+    # rótulo errado, o CPF prevalece: o dado continua censurado uma só vez.
+    for chave in ("cnhs", "titulos", "pis_nis"):
+        confirmadas[chave] = [
+            valor for valor in confirmadas.get(chave, [])
+            if normalizar_digitos(valor) not in cpfs
+        ]
     # E-mails reparados não têm '@' no OCR: não dependem do Presidio.
     confirmadas["emails_reparados"] = [
         email["valor"]
@@ -118,13 +154,27 @@ def cruzar_evidencias(texto, evidencias_regex, resultados_presidio):
         if email.get("revisar", True)
     ]
 
+    # E-mails partidos em duas linhas só entram se o endereço reunido passar
+    # pelo Presidio. A regex sozinha não decide: as duas camadas concordam.
+    confirmadas["emails_quebrados"] = [
+        email["valor"]
+        for email in evidencias_regex.get("emails_quebrados", [])
+        if _email_confirmada_presidio(email["valor"])
+    ]
+
     return confirmadas
+
+
+def _chave_revisao(valor: str) -> str:
+    """Comparação tolerante à pontuação, sem alterar o valor devolvido."""
+    return re.sub(r"\W", "", valor, flags=re.UNICODE).casefold()
 
 
 def identificar_dados_sensiveis(
         texto: str,
         evidencias_regex=None,
         resultados_presidio=None,
+        com_revisar: bool = False,
 ) -> Relatorio:
     """Monta o relatório só com o que a regex e o Presidio confirmaram.
 
@@ -145,16 +195,18 @@ def identificar_dados_sensiveis(
 
     grupos = TIPOS_E_RISCOS + (
         ("emails_reparados", "E-mail", "medio"),
+        ("emails_quebrados", "E-mail", "medio"),
     )
     relatorio = Relatorio()
     vistos = set()
     originais = {
         email["valor"]: email.get("original")
-        for email in evidencias_regex.get("emails_reparados", [])
+        for chave in ("emails_reparados", "emails_quebrados")
+        for email in evidencias_regex.get(chave, [])
     }
 
     for chave, tipo, risco in grupos:
-        revisar = chave == "emails_reparados"
+        revisar = chave in ("emails_reparados", "emails_quebrados")
         for valor in confirmadas.get(chave, []):
             dado = str(valor).strip()
             identificador = (tipo, dado.casefold())
@@ -168,6 +220,55 @@ def identificar_dados_sensiveis(
                     risco=risco,
                     revisar=revisar,
                     original=originais.get(dado) if revisar else None,
+                )
+            )
+    ja_confirmados = {_chave_revisao(item.dado) for item in relatorio.itens}
+    for campo in extrair_campos(texto):
+        chave = _chave_revisao(campo["dado"])
+        if not chave or chave in ja_confirmados:
+            continue
+        ja_confirmados.add(chave)
+        relatorio.itens.append(
+            ItemSensivel(
+                dado=campo["dado"],
+                tipo=campo["tipo"],
+                risco=campo["risco"],
+                rotulo=campo.get("rotulo"),
+                revisar=campo["revisar"],
+                inicio=campo["inicio"],
+                fim=campo["fim"],
+            )
+        )
+
+    if com_revisar:
+        # Importe tardio: o baseline e a censura não pagam pelo NER.
+        from presidio_detector import analisar_entidades_locais
+
+        ja_vistos = {_chave_revisao(item.dado) for item in relatorio.itens}
+        for valor in extrair_cpfs_invalidos(texto):
+            chave = _chave_revisao(valor)
+            if chave in ja_vistos:
+                continue
+            ja_vistos.add(chave)
+            relatorio.revisar.append(
+                ItemSensivel(
+                    dado=valor,
+                    tipo="CPF",
+                    risco="alto",
+                    revisar=True,
+                )
+            )
+        for entidade in analisar_entidades_locais(texto):
+            chave = _chave_revisao(entidade["dado"])
+            if not chave or chave in ja_vistos:
+                continue
+            ja_vistos.add(chave)
+            relatorio.revisar.append(
+                ItemSensivel(
+                    dado=entidade["dado"],
+                    tipo=entidade["tipo"],
+                    risco="medio",
+                    revisar=True,
                 )
             )
 

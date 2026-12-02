@@ -1,8 +1,8 @@
-import type { Caixa, Dado, ItemApi, Trecho } from './types';
+import type { Caixa, Dado, Dominio, ItemApi, Trecho } from './types';
 
 // Comparação tolerante a pontuação, espaços e acentos: o backend devolve o
 // valor normalizado, enquanto o PDF/OCR traz o texto como está no documento.
-export function normalizar(texto: string): string {
+function normalizar(texto: string): string {
     return texto
         .normalize('NFD')
         .replace(/[\u0300-\u036f]/g, '')
@@ -58,7 +58,7 @@ function assinaturaDigitos(texto: string) {
     return { assinatura, mapa };
 }
 
-export interface IndicePagina {
+interface IndicePagina {
     pagina: number;
     texto: string;
     trechos: Trecho[];
@@ -219,16 +219,55 @@ function buscarPorDigitos(indice: IndicePagina, alvo: string): Caixa[] {
     return caixas;
 }
 
+// O índice normalizado remove espaços e pontuação; sem conferir as bordas no
+// texto original, "PE" casaria dentro de "peso" e "20" dentro de "2024".
+function bordaDeValor(
+    indice: IndicePagina,
+    inicio: number,
+    fim: number,
+    alvo: string,
+): boolean {
+    const antes = inicio > 0 ? indice.texto[inicio - 1] : '';
+    const depois = fim < indice.texto.length ? indice.texto[fim] : '';
+    const original = indice.texto.slice(inicio, fim);
+    const letras = (alvo.match(/[a-z]/gi) ?? []).length;
+
+    if (letras > 0) {
+        // Um valor com letras termina em fronteira de palavra. "20" pode ser
+        // seguido da unidade ("20kg"), mas "PE" não pode virar o "pe" de "peso".
+        if (/[\p{L}\p{N}]/u.test(antes) || /[\p{L}\p{N}]/u.test(depois)) {
+            return false;
+        }
+        // Valor de uma palavra não pode atravessar espaços ("pe so").
+        if (!/\s/.test(alvo) && /\s/.test(original)) return false;
+        // Siglas/valores de 1 ou 2 letras (PE, SP, O+) são ambíguos: só valem
+        // na forma exata, nunca como pedaço de outra palavra.
+        if (letras < 3) {
+            if (alvo !== alvo.toUpperCase()) return false;
+            if (original !== alvo) return false;
+        }
+        return true;
+    }
+
+    // Valor numérico: pode ter unidade colada ("20kg"), mas nem outro dígito
+    // antes nem depois — "20" não pode casar dentro de "2024" ou "120".
+    if (/\d/.test(antes)) return false;
+    return !/\d/.test(depois);
+}
+
 function buscar(indice: IndicePagina, alvo: string, categoria?: string): Caixa[] {
     const alvoNormalizado = normalizar(alvo);
-    if (alvoNormalizado.length < 4) return [];
+    // Valores válidos de formulário podem ter apenas 2 caracteres (20, SP, O+).
+    if (alvoNormalizado.length < 2) return [];
 
     const encontradas: Caixa[] = [];
     let posicao = indice.normalizado.indexOf(alvoNormalizado);
     while (posicao >= 0) {
         const inicio = indice.mapa[posicao];
         const fim = indice.mapa[posicao + alvoNormalizado.length - 1] + 1;
-        encontradas.push(...caixasDoIntervalo(indice, inicio, fim));
+        if (bordaDeValor(indice, inicio, fim, alvo)) {
+            encontradas.push(...caixasDoIntervalo(indice, inicio, fim));
+        }
         posicao = indice.normalizado.indexOf(alvoNormalizado, posicao + alvoNormalizado.length);
     }
 
@@ -241,10 +280,21 @@ function origemDoItem(item: ItemApi): Dado['origem'] {
     return item.origem === 'contexto' ? 'contexto' : 'api';
 }
 
+// Servidor sem o campo novo (ou detecção local) cai em sensível: melhor
+// mostrar no grupo mais restritivo do que deixar o dado sem classificação.
+function dominioDoItem(item: ItemApi): Dominio {
+    return item.dominio ?? 'sensivel';
+}
+
+function dominioLocal(categoria: string): Dominio {
+    return categoria === 'Cartão' ? 'financeiro' : 'pessoal';
+}
+
 function comunDoItem(item: ItemApi, id: string, caixas: Caixa[], pagina: number): Dado {
     return {
         id,
         categoria: item.tipo,
+        dominio: dominioDoItem(item),
         valor: item.dado,
         caixas,
         pagina,
@@ -258,7 +308,13 @@ function comunDoItem(item: ItemApi, id: string, caixas: Caixa[], pagina: number)
 
 export function detectarComApi(itens: ItemApi[], indices: IndicePagina[]): Dado[] {
     return itens.map((item, i) => {
-        const candidatos = [item.original, item.dado].filter((valor): valor is string => Boolean(valor));
+        // Um e-mail partido pode ter outro campo entre os pedaços ("Idade 34").
+        // Buscar cada parte separadamente evita marcar só metade do valor; as
+        // partes vêm de `original`, que o servidor já limitou ao dado real.
+        const candidatos = [item.original, item.dado]
+            .filter((valor): valor is string => Boolean(valor))
+            .flatMap((valor) => valor.split(/\r?\n|\(cid:10\)/))
+            .filter((valor) => valor.trim().length > 0);
         const caixas: Caixa[] = [];
         for (const indice of indices) {
             for (const candidato of candidatos) {
@@ -332,6 +388,7 @@ export function detectarLocalmente(indices: IndicePagina[]): Dado[] {
                     agrupados.set(chave, {
                         id: `local-${agrupados.size}`,
                         categoria: padrao.categoria,
+                        dominio: dominioLocal(padrao.categoria),
                         valor,
                         caixas,
                         pagina: caixas[0]?.pagina ?? 0,

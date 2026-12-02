@@ -1,8 +1,21 @@
 import { createElement as h } from 'react';
 import { Crosshair, Loader2, SquareDashedMousePointer, X } from 'lucide-react';
 import { Botao } from './button';
-import type { Dado, ModoDeteccao, TipoArquivo } from '../../lib/redactor/types';
+import type { Dado, Dominio, ModoDeteccao, Nivel, PerfilApi, TipoArquivo } from '../../lib/redactor/types';
 import { cn } from '../../lib/utils';
+
+const DOMINIOS: { id: Dominio; titulo: string }[] = [
+    { id: 'pessoal', titulo: 'Pessoais comuns' },
+    { id: 'sensivel', titulo: 'Sensíveis' },
+    { id: 'financeiro', titulo: 'Financeiros' },
+    { id: 'comportamental', titulo: 'Comportamentais' },
+];
+
+const ROTULOS_NIVEL: Record<Nivel, string> = {
+    manter: 'visível',
+    mascarar: 'mascarado',
+    remover: 'removido',
+};
 
 function paginasDe(dado: Dado) {
     const paginas = [...new Set(dado.caixas.map((caixa) => caixa.pagina + 1))];
@@ -14,12 +27,17 @@ interface FindingsPanelProps {
     tipo: TipoArquivo;
     modo: ModoDeteccao;
     iaContextoDisponivel: boolean;
+    perfis: PerfilApi[];
+    perfil: string;
+    niveis: Record<Dominio, Nivel>;
     dados: Dado[];
     selecionados: Set<string>;
     modoDesenho: boolean;
     gerando: boolean;
     erro: string | null;
     onAlternar: (id: string) => void;
+    onPerfil: (id: string) => void;
+    onNiveis: (dominio: Dominio, nivel: Nivel) => void;
     onTodos: (marcar: boolean) => void;
     onLocalizar: (id: string) => void;
     onRemover: (id: string) => void;
@@ -33,12 +51,17 @@ export function FindingsPanel({
     tipo,
     modo,
     iaContextoDisponivel,
+    perfis,
+    perfil,
+    niveis,
     dados,
     selecionados,
     modoDesenho,
     gerando,
     erro,
     onAlternar,
+    onPerfil,
+    onNiveis,
     onTodos,
     onLocalizar,
     onRemover,
@@ -46,9 +69,9 @@ export function FindingsPanel({
     onGerar,
     onCancelar,
 }: FindingsPanelProps) {
-    const grupos = new Map<string, Dado[]>();
+    const grupos = new Map<Dominio, Dado[]>();
     for (const dado of dados) {
-        grupos.set(dado.categoria, [...(grupos.get(dado.categoria) ?? []), dado]);
+        grupos.set(dado.dominio, [...(grupos.get(dado.dominio) ?? []), dado]);
     }
 
     // Com censura no servidor, cada item marcado é um dado a reconfirmar lá —
@@ -113,6 +136,76 @@ export function FindingsPanel({
                 },
                 aviso,
             ),
+            tipo !== 'texto'
+                ? h(
+                      'div',
+                      { className: 'flex flex-col gap-2' },
+                      h(
+                          'label',
+                          {
+                              className:
+                                  'font-mono text-[11px] uppercase tracking-wider text-muted-foreground',
+                          },
+                          'Destinatário',
+                      ),
+                      h(
+                          'select',
+                          {
+                              value: perfil,
+                              onChange: (evento) =>
+                                  onPerfil((evento.target as HTMLSelectElement).value),
+                              className:
+                                  'h-9 w-full rounded-md border border-input bg-background px-2 text-sm',
+                              'aria-label': 'Perfil do destinatário',
+                          },
+                          perfis.length
+                              ? perfis.map((item) =>
+                                    h('option', { key: item.id, value: item.id }, item.nome),
+                                )
+                              : h('option', { value: 'externo' }, 'Público externo'),
+                      ),
+                      h(
+                          'div',
+                          { className: 'grid grid-cols-2 gap-2' },
+                          DOMINIOS.map(({ id, titulo }) =>
+                              h(
+                                  'label',
+                                  { key: id, className: 'flex flex-col gap-1' },
+                                  h(
+                                      'span',
+                                      { className: 'text-xs text-muted-foreground' },
+                                      titulo,
+                                  ),
+                                  h(
+                                      'select',
+                                      {
+                                          value: niveis[id] ?? 'remover',
+                                          onChange: (evento) =>
+                                              onNiveis(
+                                                  id,
+                                                  (evento.target as HTMLSelectElement).value as Nivel,
+                                              ),
+                                          className:
+                                              'h-8 w-full rounded-md border border-input bg-background px-2 text-xs',
+                                          'aria-label': `Nível de ${titulo}`,
+                                      },
+                                      h('option', { value: 'manter' }, 'Manter visível'),
+                                      h('option', { value: 'mascarar' }, 'Mascarar'),
+                                      h('option', { value: 'remover' }, 'Remover'),
+                                  ),
+                              ),
+                          ),
+                      ),
+                      h(
+                          'p',
+                          {
+                              className:
+                                  'text-[11px] leading-relaxed text-muted-foreground',
+                          },
+                          'Manter deixa o dado visível; mascarar deixa só o fim do valor; remover cobre tudo.',
+                      ),
+                  )
+                : null,
         ),
         h(
             'div',
@@ -155,28 +248,38 @@ export function FindingsPanel({
                       ' para cobrir trechos manualmente.',
                   )
                 : null,
-            [...grupos.entries()].map(([categoria, itens]) =>
-                h(
+            DOMINIOS.map(({ id: dominio, titulo }) => {
+                const itens = grupos.get(dominio) ?? [];
+                return h(
                     'section',
                     {
-                        key: categoria,
+                        key: dominio,
                         className: 'flex flex-col gap-1.5',
-                        'aria-labelledby': `grupo-${categoria}`,
+                        'aria-labelledby': `grupo-${dominio}`,
                     },
                     h(
                         'h3',
                         {
-                            id: `grupo-${categoria}`,
+                            id: `grupo-${dominio}`,
                             className:
                                 'flex items-center justify-between font-mono text-[11px] font-medium uppercase tracking-wider text-muted-foreground',
                         },
-                        categoria,
+                        titulo,
                         h('span', null, String(itens.length)),
                     ),
-                    h(
-                        'ul',
-                        { className: 'flex flex-col' },
-                        itens.map((dado) => {
+                    itens.length === 0
+                        ? h(
+                              'p',
+                              {
+                                  className:
+                                      'px-2 py-1 text-xs text-muted-foreground',
+                              },
+                              'Nenhum dado detectado neste domínio.',
+                          )
+                        : h(
+                              'ul',
+                              { className: 'flex flex-col' },
+                              itens.map((dado) => {
                             const marcado = selecionados.has(dado.id);
                             const paginas = paginasDe(dado);
                             return h(
@@ -220,6 +323,22 @@ export function FindingsPanel({
                                                       { className: 'text-destructive' },
                                                       'sem posição no documento',
                                                   )),
+                                            h(
+                                                'span',
+                                                {
+                                                    className:
+                                                        'rounded bg-muted px-1.5 py-px',
+                                                },
+                                                dado.categoria,
+                                            ),
+                                            h(
+                                                'span',
+                                                {
+                                                    className:
+                                                        'rounded border border-border px-1.5 py-px',
+                                                },
+                                                ROTULOS_NIVEL[niveis[dado.dominio] ?? 'remover'],
+                                            ),
                                             dado.origem === 'contexto'
                                                 ? h(
                                                       'span',
@@ -275,10 +394,9 @@ export function FindingsPanel({
                                       )
                                     : null,
                             );
-                        }),
-                    ),
-                ),
-            ),
+                        })),
+                );
+            }),
         ),
         h(
             'div',

@@ -1,6 +1,8 @@
 export type TipoArquivo = 'pdf' | 'imagem' | 'texto';
 export type ModoDeteccao = 'api' | 'local';
-export type OrigemDado = 'api' | 'contexto' | 'local' | 'manual';
+type OrigemDado = 'api' | 'contexto' | 'local' | 'manual';
+export type Dominio = 'pessoal' | 'sensivel' | 'financeiro' | 'comportamental';
+export type Nivel = 'manter' | 'mascarar' | 'remover';
 
 export interface Caixa {
     pagina: number;
@@ -32,7 +34,7 @@ export interface PaginaVisivel {
     altura: number;
 }
 
-export interface ReferenciaLgpd {
+interface ReferenciaLgpd {
     id: string;
     titulo: string;
     texto: string;
@@ -43,6 +45,7 @@ export interface ReferenciaLgpd {
 export interface Dado {
     id: string;
     categoria: string;
+    dominio: Dominio;
     valor: string;
     caixas: Caixa[];
     pagina: number;
@@ -58,6 +61,9 @@ export interface ItemApi {
     dado: string;
     tipo: string;
     risco: string;
+    // Rótulo do campo (ex.: "Peso"), separado do valor que será censurado.
+    rotulo?: string | null;
+    dominio?: Dominio;
     revisar: boolean;
     original: string | null;
     origem?: string;
@@ -66,16 +72,25 @@ export interface ItemApi {
     referencias_lgpd?: ReferenciaLgpd[];
 }
 
-export interface Posicoes {
+interface Posicoes {
     largura: number;
     altura: number;
     palavras: Trecho[];
+}
+
+export interface PerfilApi {
+    id: string;
+    nome: string;
+    niveis: Record<Dominio, Nivel>;
 }
 
 export interface RespostaApi {
     arquivo: string;
     posicoes: Posicoes | null;
     itens: ItemApi[];
+    // NER local e CPF inválido: sugestões fora de `itens`, nunca pré-marcadas.
+    revisar?: ItemApi[];
+    perfis?: PerfilApi[];
     // Booleano apenas: provedor, modelo e chave nunca saem da API.
     ia_contexto_disponivel?: boolean;
 }

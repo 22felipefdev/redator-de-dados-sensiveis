@@ -1,6 +1,6 @@
 import * as pdfjsLib from 'pdfjs-dist';
 import workerUrl from 'pdfjs-dist/build/pdf.worker.min.mjs?url';
-import type { Caixa, Pagina, Trecho, TipoArquivo } from './types';
+import type { Pagina, Trecho, TipoArquivo } from './types';
 
 pdfjsLib.GlobalWorkerOptions.workerSrc = workerUrl;
 
@@ -17,14 +17,6 @@ export function tipoDoArquivo(nome: string): TipoArquivo | null {
     if (EXTENSOES_IMAGEM.includes(extensao)) return 'imagem';
     if (EXTENSOES_TEXTO.includes(extensao)) return 'texto';
     return null;
-}
-
-function extensaoImagem(nome: string): string {
-    const extensao = nome.slice(nome.lastIndexOf('.') + 1).toLowerCase();
-    if (extensao === 'webp' || extensao === 'png') return extensao;
-    if (extensao === 'jpg' || extensao === 'jpeg') return 'jpg';
-    // O navegador não exporta TIFF/BMP: usa PNG.
-    return 'png';
 }
 
 function novoCanvas(largura: number, altura: number) {
@@ -106,47 +98,6 @@ export async function carregarImagem(arquivo: File): Promise<Pagina> {
     contexto.drawImage(bitmap, 0, 0);
     bitmap.close();
     return paginaDoCanvas(canvas, 1);
-}
-
-function aplicarTarjas(pagina: Pagina, indice: number, caixas: Caixa[]) {
-    const { canvas, contexto } = novoCanvas(pagina.canvas.width, pagina.canvas.height);
-    contexto.drawImage(pagina.canvas, 0, 0);
-    contexto.fillStyle = '#000000';
-    for (const caixa of caixas) {
-        if (caixa.pagina !== indice) continue;
-        contexto.fillRect(caixa.x, caixa.y, caixa.largura, caixa.altura);
-    }
-    return canvas;
-}
-
-// Cada página vira imagem com a tarja "queimada": o texto coberto não fica
-// escondido por baixo, então não dá para copiá-lo nem recuperá-lo.
-export async function gerarPdfCensurado(paginas: Pagina[], caixas: Caixa[]): Promise<Uint8Array> {
-    const { PDFDocument } = await import('pdf-lib');
-    const pdf = await PDFDocument.create();
-
-    for (const [indice, pagina] of paginas.entries()) {
-        const canvas = aplicarTarjas(pagina, indice, caixas);
-        const png = await canvasParaBlob(canvas);
-        const imagem = await pdf.embedPng(await png.arrayBuffer());
-        const largura = pagina.largura / pagina.escala;
-        const altura = pagina.altura / pagina.escala;
-        pdf.addPage([largura, altura]).drawImage(imagem, { x: 0, y: 0, width: largura, height: altura });
-        canvas.width = 0;
-        canvas.height = 0;
-    }
-
-    return pdf.save();
-}
-
-export async function gerarImagemCensurada(pagina: Pagina, caixas: Caixa[], nomeOriginal: string) {
-    const canvas = aplicarTarjas(pagina, 0, caixas);
-    const extensao = extensaoImagem(nomeOriginal);
-    const mime = extensao === 'jpg' ? 'image/jpeg' : `image/${extensao}`;
-    const blob = await canvasParaBlob(canvas, mime, 0.92);
-    canvas.width = 0;
-    canvas.height = 0;
-    return { blob, extensao };
 }
 
 export function liberarPaginas(paginas: { url: string; canvas?: HTMLCanvasElement }[]) {

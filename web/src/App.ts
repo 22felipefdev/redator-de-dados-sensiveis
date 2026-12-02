@@ -14,9 +14,28 @@ import {
     renderizarPdf,
     tipoDoArquivo,
 } from './lib/redactor/document';
-import type { Caixa, Dado, ModoDeteccao, Pagina, Resultado, TipoArquivo, Trecho } from './lib/redactor/types';
+import type {
+    Caixa,
+    Dado,
+    Dominio,
+    ModoDeteccao,
+    Nivel,
+    Pagina,
+    PerfilApi,
+    Resultado,
+    TipoArquivo,
+    Trecho,
+} from './lib/redactor/types';
 
 type Etapa = 'envio' | 'analisando' | 'revisao' | 'resultado';
+
+// Usado só quando a API não responde: o servidor é a fonte dos perfis.
+const NIVEIS_PADRAO: Record<Dominio, Nivel> = {
+    pessoal: 'manter',
+    sensivel: 'remover',
+    financeiro: 'mascarar',
+    comportamental: 'mascarar',
+};
 
 export default function App() {
     const [etapa, setEtapa] = useState<Etapa>('envio');
@@ -28,6 +47,14 @@ export default function App() {
     const [modo, setModo] = useState<ModoDeteccao>('api');
     // Só um booleano: o front nunca aprende provedor, modelo ou chave.
     const [iaContextoDisponivel, setIaContextoDisponivel] = useState(false);
+    const [perfis, setPerfis] = useState<PerfilApi[]>([]);
+    const [perfil, setPerfil] = useState('externo');
+    const [niveis, setNiveis] = useState<Record<Dominio, Nivel>>({
+        pessoal: 'remover',
+        sensivel: 'remover',
+        financeiro: 'remover',
+        comportamental: 'remover',
+    });
     const [progresso, setProgresso] = useState('');
     const [detalhe, setDetalhe] = useState('');
     const [erro, setErro] = useState<string | null>(null);
@@ -56,6 +83,8 @@ export default function App() {
         setDados([]);
         setSelecionados(new Set());
         setIaContextoDisponivel(false);
+        setPerfis([]);
+        setPerfil('externo');
         setModoDesenho(false);
         setDestacado(null);
         setErro(null);
@@ -134,11 +163,29 @@ export default function App() {
                     }
 
                     const indices = trechos.map((lista, indice) => indexarPagina(indice, lista));
+                    const itensApi = [
+                        ...resposta.itens,
+                        ...(resposta.revisar ?? []).map((item) => ({
+                            ...item,
+                            revisar: true,
+                            selecionar_por_padrao: false,
+                        })),
+                    ];
                     encontrados =
                         tipoDetectado === 'texto'
-                            ? itensParaTexto(resposta.itens)
-                            : detectarComApi(resposta.itens, indices);
+                            ? itensParaTexto(itensApi)
+                            : detectarComApi(itensApi, indices);
                     setIaContextoDisponivel(resposta.ia_contexto_disponivel ?? false);
+                    const perfisRecebidos = resposta.perfis ?? [];
+                    setPerfis(perfisRecebidos);
+                    const externo = perfisRecebidos.find((item) => item.id === 'externo');
+                    setPerfil('externo');
+                    setNiveis(externo ? { ...externo.niveis } : {
+                        pessoal: 'remover',
+                        sensivel: 'remover',
+                        financeiro: 'remover',
+                        comportamental: 'remover',
+                    });
                     setModo('api');
                 } else if (tipoDetectado === 'texto') {
                     // Sem API não há texto lido no navegador para detectar padrões.
@@ -183,6 +230,15 @@ export default function App() {
         [dados],
     );
 
+    const trocarPerfil = useCallback(
+        (id: string) => {
+            setPerfil(id);
+            const encontrado = perfis.find((item) => item.id === id);
+            setNiveis(encontrado ? { ...encontrado.niveis } : { ...NIVEIS_PADRAO });
+        },
+        [perfis],
+    );
+
     const localizar = useCallback((id: string) => {
         setDestacado(id);
         document.getElementById(`caixa-${id}`)?.scrollIntoView({ behavior: 'smooth', block: 'center' });
@@ -196,6 +252,7 @@ export default function App() {
             {
                 id,
                 categoria: 'Área manual',
+                dominio: 'sensivel',
                 valor: 'Área desenhada',
                 caixas: [caixa],
                 pagina: caixa.pagina,
@@ -229,6 +286,9 @@ export default function App() {
             return;
         }
 
+        const censuraveis = escolhidos.filter(
+            (dado) => (niveis[dado.dominio] ?? 'remover') !== 'manter',
+        );
         setGerando(true);
         setErro(null);
         setModoDesenho(false);
@@ -263,8 +323,9 @@ export default function App() {
                 const itens = escolhidos.map((dado) => ({
                     dado: dado.valor,
                     tipo: dado.categoria,
+                    dominio: dado.dominio,
                 }));
-                blob = await censurarNaApi(arquivo, itens);
+                blob = await censurarNaApi(arquivo, itens, perfil, niveis);
 
                 if (tipo === 'pdf') {
                     nome = `${base}_censurado.pdf`;
@@ -292,7 +353,7 @@ export default function App() {
                 url: URL.createObjectURL(blob),
                 nome,
                 tamanho: blob.size,
-                areas: tipo === 'texto' ? dados.length : escolhidos.length,
+                areas: tipo === 'texto' ? dados.length : censuraveis.length,
                 paginas: previa,
                 referencias,
                 texto: tipo === 'texto',
@@ -304,7 +365,7 @@ export default function App() {
         } finally {
             setGerando(false);
         }
-    }, [arquivo, dados, selecionados, tipo, modo, paginas, descartarResultado]);
+    }, [arquivo, dados, selecionados, tipo, modo, paginas, perfil, niveis, descartarResultado]);
 
     const voltarParaRevisao = useCallback(() => {
         descartarResultado();
@@ -373,12 +434,18 @@ export default function App() {
                       tipo,
                       modo,
                       iaContextoDisponivel,
+                      perfis,
+                      perfil,
+                      niveis,
                       dados,
                       selecionados,
                       modoDesenho,
                       gerando,
                       erro,
                       onAlternar: alternar,
+                      onPerfil: trocarPerfil,
+                      onNiveis: (dominio, nivel) =>
+                          setNiveis((atuais) => ({ ...atuais, [dominio]: nivel })),
                       onTodos: marcarTodos,
                       onLocalizar: localizar,
                       onRemover: remover,
