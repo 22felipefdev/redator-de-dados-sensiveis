@@ -3958,6 +3958,37 @@ class TesteRotuloDeSugestaoIa(unittest.TestCase):
         )
         self.assertEqual(resultado, [])
 
+    def test_rotulo_desconhecido_sai_da_sugestao(self):
+        # A separação é pela forma do campo, não por uma lista de rótulos.
+        texto = "Matrícula: 998877"
+        resultado = ia_contexto._validar(
+            [
+                self._sugestao(
+                    texto,
+                    "Matrícula: 998877",
+                    categoria="REGISTRO_PROFISSIONAL",
+                    contexto=("Matrícula",),
+                )
+            ],
+            texto,
+        )
+        self.assertEqual([item["trecho"] for item in resultado], ["998877"])
+
+    def test_rotulo_desconhecido_sozinho_e_descartado(self):
+        texto = "Matrícula: 998877"
+        resultado = ia_contexto._validar(
+            [
+                self._sugestao(
+                    texto,
+                    "Matrícula",
+                    categoria="REGISTRO_PROFISSIONAL",
+                    contexto=("Matrícula",),
+                )
+            ],
+            texto,
+        )
+        self.assertEqual(resultado, [])
+
     def test_prompt_obriga_valor_sem_rotulo(self):
         from pathlib import Path
 
@@ -4113,6 +4144,63 @@ class TesteCampoDeRevisao(unittest.TestCase):
         for termo in ("spacy", "presidio", "tesseract", "modelo"):
             with self.subTest(termo=termo):
                 self.assertNotIn(termo, corpo)
+
+    def test_revisar_nao_devolve_rotulo_de_campo(self):
+        # O NER local confundia o rótulo com o valor e sugeria "Peso"/"Altura".
+        texto = (
+            "Peso: 20kg\n"
+            "Altura: 1,82m\n"
+            "Nome: Maria Aparecida da Silva\n"
+        )
+        resposta = cliente.post(
+            "/api/analisar",
+            files={"arquivo": ("formulario.txt", texto.encode("utf-8"), "text/plain")},
+        )
+        self.assertEqual(resposta.status_code, 200)
+        corpo = resposta.json()
+        self.assertIn("20", [item["dado"] for item in corpo["itens"]])
+        proibidos = {"peso", "altura", "nome"}
+        for item in corpo["itens"] + corpo["revisar"]:
+            with self.subTest(item=item):
+                self.assertNotIn(item["dado"].strip().casefold(), proibidos)
+
+    def test_revisar_nao_atravessa_quebra_de_linha(self):
+        # O NER juntava o nome com o rótulo da linha seguinte: "Maria...\nCPF".
+        texto = "Maria Aparecida da Silva\nCPF: 123.456.789-09"
+        resposta = cliente.post(
+            "/api/analisar",
+            files={"arquivo": ("formulario.txt", texto.encode("utf-8"), "text/plain")},
+        )
+        self.assertEqual(resposta.status_code, 200)
+        for item in resposta.json()["revisar"]:
+            with self.subTest(item=item):
+                self.assertNotIn("\n", item["dado"])
+                self.assertFalse(item["dado"].casefold().rstrip().endswith("cpf"))
+
+    def test_entidade_de_duas_letras_nao_vira_sugestao(self):
+        # "PE" sozinho é ambíguo (UF, palavra, ruído); não deve ser sugerido.
+        resposta = cliente.post(
+            "/api/analisar",
+            files={"arquivo": ("sigla.txt", b"PE", "text/plain")},
+        )
+        self.assertEqual(resposta.status_code, 200)
+        self.assertEqual(
+            [item["dado"] for item in resposta.json()["revisar"]],
+            [],
+        )
+
+    def test_nome_de_uma_palavra_depois_de_rotulo_vira_item(self):
+        # O separador já delimita o valor: "Nome: Joao" não precisa de nome
+        # completo para ser confirmado, e o rótulo fica fora do dado.
+        resposta = cliente.post(
+            "/api/analisar",
+            files={"arquivo": ("nome.txt", b"Nome: Joao", "text/plain")},
+        )
+        self.assertEqual(resposta.status_code, 200)
+        itens = resposta.json()["itens"]
+        self.assertEqual([(item["tipo"], item["dado"]) for item in itens], [("NOME_PESSOA", "Joao")])
+        self.assertEqual(itens[0]["rotulo"], "Nome")
+        self.assertEqual(resposta.json()["revisar"], [])
 
 
 class TesteNovosTiposDeDocumento(unittest.TestCase):
