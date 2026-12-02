@@ -164,6 +164,7 @@ Esta tabela é proposta técnica, não política aprovada. O prazo de apagamento
 | 2 | Corrigir o destino do redirect HTTPS (publicar TLS em `443:8443` e HTTP em `80:8080`, ou injetar a porta no template) | Bloqueador de deploy | **Concluído** — compose publica `80:8080`/`443:8443`, `HTTPS_PORT` chega ao entrypoint e o `Location` do `301` leva a porta; teste real default e customizado em `ci/test_nginx.py` |
 | 3 | Eliminar anexos associados de PDF: remover `/AF` e referências a arquivos embutidos de forma recursiva, rejeitando a saída se a pós-verificação achar anexo | Confidencialidade | **Concluído** — `_remover_anexos` varre a partir de `saida.Root` e apaga `/AF` e objetos de arquivo embutido; `_exigir_sem_anexo` reabre os bytes gravados e levanta `CensuraNaoVerificadaError` se sobrar anexo; sem rasterização (texto preservado); testes com PDFs sintéticos em `/Names`/`/AF` em páginas alteradas e preservadas (`d29bf58`) |
 | 4 | Orçamento agregado de rasterização: somar os pixels estimados de todas as páginas e rejeitar antes do OCR ao ultrapassar o teto, com teto e concorrência dimensionados por benchmark de RAM | Proteção operacional | Concluído |
+| 5 | Censurar só o valor de campo de formulário, nunca o rótulo: nome, idade, CPF, RG, data de nascimento, sexo, signo, nome da mãe, nome do pai, e-mail, senha, CEP, endereço, número, bairro, cidade, estado, telefone fixo, celular, altura, peso, tipo sanguíneo e cor | Precisão da censura | **Concluído** — `campos.py` reconhece o rótulo só com separador explícito (`:`, `-`, `=`, `–`/`—`), valida o valor por tipo e devolve o intervalo exato; rótulo sozinho não vira item; `TesteCamposDeFormulario` e `TesteRotuloDeSugestaoIa` verdes, gate mantido em recall ≥99%/FP ≤2 (`e721a77`) |
 
 ---
 
@@ -211,6 +212,7 @@ Proposta técnica para aprovação do DPO, na mesma linha da matriz de risco. Na
 | NER local (nome, local) | Só sugestão em `revisar`, fora de `itens`, desmarcada | `com_revisar=True` no detector | `TesteCampoDeRevisao.test_revisar_fica_fora_de_itens_e_nao_vem_pre_marcado` |
 | E-mail com `@` perdido ou partido | Entra em `itens` com `revisar: true` para conferência humana | `emails_reparados` / `_email_confirmada_presidio` | `TestEmailQuebrado.test_quebra_por_newline` |
 | Sugestão da IA (`IA_CONTEXTO`) | `origem: "contexto"`, `revisar: true` e nunca pré-marcada | `_itens_contexto` na API | `TesteAnalise.test_sugestao_da_ia_nao_vem_marcada` |
+| Rótulo de campo de formulário (`Bairro - Centro`, `Nome da Mãe: ...`) | O rótulo fica visível; só o valor recebe a tarja | `campos._prefixo_rotulado` e `_sem_rotulo` na sugestão da IA | `TesteCamposDeFormulario.test_bairro_com_hifen_nao_censura_rotulo` e `TesteRotuloDeSugestaoIa.test_nome_da_mae_fica_sem_rotulo` |
 | Item detectado sem caixa na página | Sinalizado como `revisar` no cliente, para conferência | `detection.ts` (`caixas.length === 0`) | — |
 | Ocorrência no texto sem caixa correspondente | **Bloqueia a saída** (`422`) em vez de copiar com o dado intacto | `_exigir_ocorrencias_com_caixa` | `TesteVerificacaoDePaginaEscaneada` |
 | Mais ocorrências do que caixas | Bloqueia nomeando a página culpada | `_exigir_ocorrencias_com_caixa` | `TesteOcorrenciasPorPagina.test_verificacao_e_por_pagina_e_nomeia_a_pagina` |
@@ -228,5 +230,6 @@ Proposta técnica para aprovação do DPO, na mesma linha da matriz de risco. Na
 | 2026-11-30 | 1.2 | Premissa da IA futura licenciada: substituição do adaptador sem alterar contrato, mascaramento/timeout/`origem` preservados, licença/DPA como gate e checklist de prontidão de release sem mover `v1.0.0`. |
 | 2026-11-30 | 1.3 | IA licenciada retirada do escopo técnico: escolha e contratação ficam com a DPO; o time mantém só o adaptador isolado, o padrão sem egress e o contrato estável. A1 marcado como concluído. |
 | 2026-12-01 | 1.4 | Matriz de decisão de ambiguidade (seção 6) como evidência de C4: confirmação por duas camadas para item confirmado, revisão sempre desmarcada, IA nunca marcada e bloqueio `422` sem caixa confiável. |
+| 2026-12-01 | 1.5 | Campos de formulário passam a censurar só o valor: extrator rotulado (`campos.py`) com validação por tipo e intervalo exato para a tarja, e corte de rótulo também nas sugestões de contexto. |
 
 > Este documento é um **plano**, não um relatório de conformidade. A aprovação final depende de evidências das fases acima e da avaliação do DPO.
