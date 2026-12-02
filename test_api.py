@@ -26,6 +26,7 @@ import auditoria
 import censura
 import dominios
 import ia_contexto
+import layout
 import ocr
 import ocr_posicoes
 import perfis
@@ -35,8 +36,14 @@ from detector import identificar_dados_sensiveis
 from presidio_detector import analisar_texto
 from regex_parser import (
     extrair_cartoes_validos,
+    extrair_cpfs_invalidos,
+    extrair_cpfs_validos,
+    extrair_emails_quebrados,
+    extrair_emails_provaveis,
+    extrair_emails_reparados,
     extrair_evidencias,
     normalizar_cnpj,
+    normalizar_digitos,
     validar_cnpj,
 )
 
@@ -3341,6 +3348,54 @@ class TestEmailQuebrado(unittest.TestCase):
             texto = pytesseract.image_to_string(imagem, lang="por")
             self.assertNotIn("mariana.almeida", texto)
             self.assertNotIn("e.com", texto)
+
+
+class TestePosProcessamentoControlado(unittest.TestCase):
+    """C5: cada correção de OCR é limitada e nunca completa dado ausente."""
+
+    def test_reparo_de_arroba_troca_so_o_artefato(self):
+        achados = extrair_emails_reparados("maria(Dexample.com")
+        self.assertEqual(len(achados), 1)
+        self.assertEqual(achados[0]["valor"], "maria@example.com")
+        self.assertEqual(achados[0]["original"], "maria(Dexample.com")
+        self.assertTrue(achados[0]["revisar"])
+
+    def test_reparo_nao_completa_endereco_truncado(self):
+        self.assertEqual(extrair_emails_quebrados("maria@exem"), [])
+        self.assertEqual(extrair_emails_provaveis("E-mail: maria"), [])
+
+    def test_quebra_fisica_apenas_reune_as_partes(self):
+        achados = extrair_emails_quebrados("maria@exem\nplo.com")
+        self.assertEqual([a["valor"] for a in achados], ["maria@exemplo.com"])
+        self.assertIn("\n", achados[0]["original"])
+
+    def test_normalizacao_de_digitos_so_remove_separadores(self):
+        self.assertEqual(normalizar_digitos("123.456.789-09"), "12345678909")
+        self.assertEqual(normalizar_digitos("CPF 123"), "123")
+
+    def test_mapa_de_cnpj_e_limitado_ao_documentado(self):
+        # "I" é ruído de OCR documentado e converge para o dígito certo...
+        self.assertEqual(normalizar_cnpj("11.222.333/0001-8I"), "11222333000181")
+        self.assertTrue(validar_cnpj("11.222.333/0001-8I"))
+        # ...letra fora do mapa não é "adivinhada" nem aceita.
+        self.assertEqual(normalizar_cnpj("11.222.333/0001-8K"), "1122233300018K")
+        self.assertFalse(validar_cnpj("11.222.333/0001-8K"))
+
+    def test_cpf_invalido_nao_e_corrigido(self):
+        self.assertEqual(extrair_cpfs_validos("CPF: 123.456.789-00"), [])
+        self.assertEqual(
+            extrair_cpfs_invalidos("CPF: 123.456.789-00"),
+            ["123.456.789-00"],
+        )
+
+    def test_mesclagem_de_candidatos_nao_inventa_palavra(self):
+        base = [{"texto": "maria", "x": 0, "y": 0, "largura": 100, "altura": 20}]
+        extra = [
+            {"texto": "OUTRA", "x": 0, "y": 0, "largura": 100, "altura": 20},
+            {"texto": "example", "x": 200, "y": 0, "largura": 100, "altura": 20},
+        ]
+        mescladas = layout.mesclar_palavras(base, extra)
+        self.assertEqual({p["texto"] for p in mescladas}, {"maria", "example"})
 
 
 class TesteHigienePdf(unittest.TestCase):
