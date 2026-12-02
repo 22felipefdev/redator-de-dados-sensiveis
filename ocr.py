@@ -4,13 +4,17 @@ import os
 import threading
 from functools import lru_cache
 from pathlib import Path
-
 from prazo import (
     TESSERACT_TIMEOUT,
     chamar_tesseract,
     verificar as verificar_prazo,
 )
-
+from layout import (
+    linhas_de,
+    mesclar_palavras,
+    palavras_de_dados,
+    texto_de_linhas,
+)
 # C2: arquivo versionado com os parâmetros do OCR. É o único lugar onde
 # idioma, DPI alvo, timeout por página e pré-processamento são definidos;
 # mudar um deles é mudar este arquivo, com diff revisável no git.
@@ -228,39 +232,21 @@ def _ocr_imagem(imagem, idioma=None):
                 config=configuracao_tesseract(psm),
                 output_type=pytesseract.Output.DICT,
             )
-            palavras = [
-                (texto or "").strip()
-                for texto in dados["text"]
-                if (texto or "").strip()
-            ]
             confiancas = [
                 float(valor)
                 for texto, valor in zip(dados["text"], dados["conf"])
                 if (texto or "").strip() and str(valor) not in {"-1", "-1.0"}
             ]
+            palavras = palavras_de_dados(dados)
             if palavras:
                 score = sum(confiancas) / len(confiancas) if confiancas else 0
-                # Reconstruí o texto da linha a partir das caixas de dados,
-                # preservando a ordem de leitura do Tesseract.
-                linhas: dict[int, list[str]] = {}
-                for texto, bloco, par, linha in zip(
-                    dados["text"],
-                    dados["block_num"],
-                    dados["par_num"],
-                    dados["line_num"],
-                ):
-                    texto = (texto or "").strip()
-                    if not texto:
-                        continue
-                    chave = (bloco, par, linha)
-                    linhas.setdefault(chave, []).append(texto)
-                texto_reconstruido = "\n".join(
-                    " ".join(palavras_linha) for palavras_linha in linhas.values()
-                ).strip()
-                candidatos.append((score, texto_reconstruido))
-        if candidatos:
-            return max(candidatos, key=lambda item: item[0])[1]
-        return ""
+                candidatos.append((score, palavras))
+        if not candidatos:
+            return ""
+        candidatos.sort(key=lambda item: item[0], reverse=True)
+        extra = candidatos[1][1] if len(candidatos) > 1 else []
+        palavras = mesclar_palavras(candidatos[0][1], extra)
+        return texto_de_linhas(linhas_de(palavras)).strip()
     except pytesseract.TesseractNotFoundError as erro:
         raise RuntimeError(
             "Não encontrei o Tesseract OCR. Instale o Tesseract para Windows e "

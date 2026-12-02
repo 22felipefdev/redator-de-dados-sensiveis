@@ -104,6 +104,44 @@ def _localizar(trecho: str, texto: str, dica: int) -> int | None:
 _LINHA_EM_BRANCO = re.compile(r"\r?\n[ \t]*\r?\n")
 _FIM_ORACAO_NA_LINHA = re.compile(r"[.!?;:](?=\s*\r?\n)")
 
+# Rótulos de formulário que a IA às vezes devolve junto com o valor. O corte é
+# conservador: exige separador explícito (":", "-", "=") para não comer uma
+# palavra legítima do começo de um nome ou endereço.
+_ROTULO_DE_CAMPO = re.compile(
+    r"^\s*(?:"
+    r"bairro|endere[cç]o|logradouro|complemento|"
+    r"n[uú]mero|n[º°]|"
+    r"cidade|munic[ií]pio|estado(?:[ \t]+civil)?|uf|"
+    r"cep|c[oó]digo[ \t]+de[ \t]+endere[çc]amento[ \t]+postal|"
+    r"altura|peso|sexo|g[eê]nero|signo|cor|ra[cç]a|etnia|"
+    r"tipo[ \t]+sangu[ií]neo|grupo[ \t]+sangu[ií]neo|"
+    r"data[ \t]+de[ \t]+nascimento|data[ \t]+de[ \t]+nasc(?:imento)?|"
+    r"data[ \t]+nasc(?:imento)?|nasc(?:imento)?|dn|"
+    r"nome[ \t]+da[ \t]+m[aã]e|nome[ \t]+do[ \t]+pai|m[aã]e|pai|respons[aá]vel|"
+    r"telefone(?:[ \t]+fixo)?|celular|whatsapp|fone|tel|"
+    r"e-?mail|correio[ \t]+eletr[oô]nico|senha|pin|"
+    r"cpf|rg|cnh|t[ií]tulo(?:[ \t]+de[ \t]+eleitor)?|pis(?:[ \t]*/[ \t]*nis)?|"
+    r"cadastro(?:[ \t]+de[ \t]+pessoa[ \t]+f[íi]sica)?|"
+    r"protocolo|idade|inscri[cç][aã]o"
+    r")\s*(?:[:\-–—=]|\s[-–—]\s)\s*",
+    re.IGNORECASE,
+)
+# Quando a sugestão é só o nome do campo, não há o que censurar: descartar é
+# melhor do que riscar "Altura"/"Bairro" e deixar o valor exposto.
+_SO_ROTULO = re.compile(
+    r"^\s*(?:bairro|endere[cç]o|altura|peso|sexo|signo|cor|"
+    r"data[ \t]+de[ \t]+nascimento|nome[ \t]+da[ \t]+m[aã]e|"
+    r"nome[ \t]+do[ \t]+pai|m[aã]e|pai|telefone|celular|e-?mail|senha|"
+    r"cep|cpf|rg|cadastro|idade|estado|uf|cidade|n[uú]mero|protocolo)\s*"
+    r"[:.\-–—=]?\s*$",
+    re.IGNORECASE,
+)
+
+
+def _sem_rotulo(trecho: str) -> str:
+    """Remove o rótulo do campo; devolve o valor que a IA deveria ter copiado."""
+    return _ROTULO_DE_CAMPO.sub("", trecho, count=1).strip()
+
 
 def _limitar_a_bloco(texto: str, inicio: int, fim: int) -> int:
     """Corta a sugestão no primeiro limite de bloco depois do início."""
@@ -185,7 +223,7 @@ def _separar_sobreposicoes(sugestoes: list[dict], texto: str) -> list[dict]:
                 inicio += 1
             while fim > inicio and texto[fim - 1].isspace():
                 fim -= 1
-            if fim - inicio < 3:
+            if fim - inicio < 2:
                 continue
             parte = dict(candidato)
             parte.update({
@@ -208,13 +246,19 @@ def _validar(
     vistas = set()
 
     for sugestao in sorted(sugestoes, key=lambda item: item.inicio):
+        # A IA às vezes devolve "Bairro: Centro" ou "Peso - 59". Sem cortar o
+        # rótulo, a tarja cairia sobre a palavra que classifica o campo e
+        # deixaria o valor exposto.
+        trecho_limpo = _sem_rotulo(sugestao.trecho)
+        if not trecho_limpo or _SO_ROTULO.match(trecho_limpo):
+            continue
         # O modelo costuma errar os índices: o código é a fonte da verdade.
-        inicio = _localizar(sugestao.trecho, texto, sugestao.inicio)
+        inicio = _localizar(trecho_limpo, texto, sugestao.inicio)
         if inicio is None:
             continue
         # O modelo pode devolver um bloco a mais; o servidor recorta nos
         # limites gerais antes de transformar sugestão em item selecionável.
-        fim = _limitar_a_bloco(texto, inicio, inicio + len(sugestao.trecho))
+        fim = _limitar_a_bloco(texto, inicio, inicio + len(trecho_limpo))
         if fim <= inicio:
             continue
         # O que o modelo viu mascarado não pode virar sugestão: o dado já
@@ -332,6 +376,12 @@ def _consultar(
                    Se o bloco tiver mais de um tipo, devolva sugestões separadas e sem
                    sobreposição. Em nome de pessoa, copie o nome completo literal do
                    documento, incluindo os sobrenomes.
+                13. REGRA DE RÓTULO: em formulário no formato "rótulo: valor" (por exemplo
+                    "Bairro: Centro", "Peso - 59", "Sexo: Feminino", "Altura: 1,82"),
+                    copie no "trecho" apenas o valor do campo. Nunca inclua no "trecho" a
+                    palavra do rótulo, os dois pontos nem o separador. Um campo vazio não
+                    gera sugestão. Para mãe e pai, copie somente o nome do familiar, com a
+                    categoria FILIACAO: em "Nome da Mãe: Luna Malu", o trecho é "Luna Malu".
 
                 FORMATO OBRIGATÓRIO:
 
@@ -383,33 +433,41 @@ def _consultar(
                 }
 
                 Documento:
-                "Maria Aparecida da Silva reside no Bairro das Palmeiras, Rua São Gabriel, 1555."
+                "Nome: Maria Aparecida da Silva\nBairro: Palmeiras\nLogradouro: Rua São Gabriel, 1555\nNome da Mãe: Luna Malu"
                 Saída:
                 {
                   "sugestoes": [
                     {
                       "trecho": "Maria Aparecida da Silva",
-                      "inicio": 0,
-                      "fim": 24,
+                      "inicio": 6,
+                      "fim": 30,
                       "categoria": "NOME_PESSOA",
-                      "contexto_presidio": ["reside"],
+                      "contexto_presidio": ["Nome"],
                       "confianca": 0.91
                     },
                     {
-                      "trecho": "Bairro das Palmeiras",
-                      "inicio": 35,
-                      "fim": 55,
+                      "trecho": "Palmeiras",
+                      "inicio": 38,
+                      "fim": 47,
                       "categoria": "ENDERECO",
-                      "contexto_presidio": ["reside", "Bairro"],
+                      "contexto_presidio": ["Bairro"],
                       "confianca": 0.89
                     },
                     {
                       "trecho": "Rua São Gabriel, 1555",
-                      "inicio": 57,
-                      "fim": 78,
+                      "inicio": 59,
+                      "fim": 80,
                       "categoria": "ENDERECO",
-                      "contexto_presidio": ["Rua", "reside"],
+                      "contexto_presidio": ["Logradouro"],
                       "confianca": 0.94
+                    },
+                    {
+                      "trecho": "Luna Malu",
+                      "inicio": 96,
+                      "fim": 105,
+                      "categoria": "FILIACAO",
+                      "contexto_presidio": ["Mãe"],
+                      "confianca": 0.92
                     }
                   ]
                 }

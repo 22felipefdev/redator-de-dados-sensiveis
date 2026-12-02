@@ -3801,6 +3801,144 @@ class TesteSeparacaoDeBlocos(unittest.TestCase):
         self.assertFalse(hasattr(ia_contexto, "_chave_cache"))
 
 
+class TesteRotuloDeSugestaoIa(unittest.TestCase):
+    """A IA sugere só o valor do campo; o rótulo nunca é censurado."""
+
+    def _sugestao(self, texto, trecho, categoria="ENDERECO", contexto=("Bairro",)):
+        return ia_contexto.SugestaoContexto(
+            trecho=trecho,
+            inicio=texto.index(trecho),
+            fim=texto.index(trecho) + len(trecho),
+            categoria=categoria,
+            contexto_presidio=list(contexto),
+            confianca=0.9,
+        )
+
+    def test_rotulo_de_bairro_sai_da_sugestao(self):
+        texto = "Bairro: Centro"
+        resultado = ia_contexto._validar(
+            [self._sugestao(texto, "Bairro: Centro")], texto
+        )
+        self.assertEqual(len(resultado), 1)
+        self.assertEqual(resultado[0]["trecho"], "Centro")
+        self.assertEqual(resultado[0]["inicio"], texto.index("Centro"))
+        self.assertEqual(resultado[0]["fim"], texto.index("Centro") + len("Centro"))
+
+    def test_rotulo_com_hifen_e_valor_numerico_curto(self):
+        texto = "Peso - 59"
+        resultado = ia_contexto._validar(
+            [self._sugestao(texto, "Peso - 59", contexto=("Peso",))], texto
+        )
+        self.assertEqual([item["trecho"] for item in resultado], ["59"])
+
+    def test_nome_da_mae_fica_sem_rotulo(self):
+        texto = "Nome da Mãe: Luna Malu"
+        resultado = ia_contexto._validar(
+            [
+                self._sugestao(
+                    texto,
+                    "Nome da Mãe: Luna Malu",
+                    categoria="FILIACAO",
+                    contexto=("Mãe",),
+                )
+            ],
+            texto,
+        )
+        self.assertEqual([item["trecho"] for item in resultado], ["Luna Malu"])
+
+    def test_sexo_entrega_so_o_valor(self):
+        texto = "Sexo: Feminino"
+        resultado = ia_contexto._validar(
+            [
+                self._sugestao(
+                    texto, "Sexo: Feminino", categoria="SEXO", contexto=("Sexo",)
+                )
+            ],
+            texto,
+        )
+        self.assertEqual([item["trecho"] for item in resultado], ["Feminino"])
+
+    def test_sugestao_que_e_so_rotulo_e_descartada(self):
+        # Era o defeito relatado: a tarja caía sobre "Altura", não sobre 1,82.
+        texto = "Altura: 1,82"
+        resultado = ia_contexto._validar(
+            [self._sugestao(texto, "Altura", contexto=("Altura",))], texto
+        )
+        self.assertEqual(resultado, [])
+
+    def test_prompt_obriga_valor_sem_rotulo(self):
+        from pathlib import Path
+
+        fonte = Path(ia_contexto.__file__).read_text(encoding="utf-8")
+        for trecho in (
+            "REGRA DE RÓTULO",
+            'Nunca inclua no "trecho"',
+            "palavra do rótulo",
+            "Nome da Mãe: Luna Malu",
+        ):
+            with self.subTest(trecho=trecho):
+                self.assertIn(trecho, fonte)
+
+    def test_api_nao_censura_rotulo_de_bairro(self):
+        resposta = cliente.post(
+            "/api/analisar",
+            files={"arquivo": ("formulario.txt", b"Bairro: Centro\n", "text/plain")},
+        )
+        self.assertEqual(resposta.status_code, 200)
+        itens = resposta.json()["itens"]
+        # O valor é censurado; o rótulo "Bairro" nunca vira dado.
+        self.assertTrue(any(item["dado"] == "Centro" for item in itens), itens)
+        self.assertFalse(
+            any(item["dado"].startswith("Bairro") for item in itens), itens
+        )
+
+
+class TesteCamposDeFormulario(unittest.TestCase):
+    """O extrator rotulado entrega o valor, nunca a palavra do rótulo."""
+
+    def _campos(self, texto):
+        from campos import extrair_campos
+
+        return {(campo["tipo"], campo["dado"]) for campo in extrair_campos(texto)}
+
+    def test_bairro_com_dois_pontos_nao_censura_rotulo(self):
+        self.assertIn(("Bairro", "Centro"), self._campos("Bairro: Centro"))
+
+    def test_bairro_com_hifen_nao_censura_rotulo(self):
+        self.assertIn(("Bairro", "Centro"), self._campos("Bairro - Centro"))
+
+    def test_altura_e_peso_entregam_so_o_numero(self):
+        campos = self._campos("Altura: 1,82\nPeso - 59")
+        self.assertIn(("Altura", "1,82"), campos)
+        self.assertIn(("Peso", "59"), campos)
+
+    def test_altura_e_peso_descartam_unidade(self):
+        campos = self._campos("Altura: 1,82 m\nPeso: 59 kg")
+        self.assertIn(("Altura", "1,82"), campos)
+        self.assertIn(("Peso", "59"), campos)
+
+    def test_sexo_nao_aceita_frase(self):
+        self.assertEqual(self._campos("Sexo: Feminino e solteira"), set())
+
+    def test_cor_so_aceita_categoria(self):
+        self.assertIn(("Cor", "Parda"), self._campos("Cor: Parda"))
+        self.assertEqual(self._campos("Cor: azul"), set())
+
+    def test_mae_e_pai_entregam_so_o_nome(self):
+        campos = self._campos("Nome da Mãe: Luna Malu\nNome do Pai - Joao Souza")
+        self.assertIn(("Nome da mãe", "Luna Malu"), campos)
+        self.assertIn(("Nome do pai", "Joao Souza"), campos)
+
+    def test_sexo_entrega_so_o_valor(self):
+        self.assertIn(("Sexo", "Feminino"), self._campos("Sexo: Feminino"))
+
+    def test_tipo_sanguineo_entrega_so_o_valor(self):
+        self.assertIn(("Tipo sanguíneo", "O+"), self._campos("Tipo sanguíneo: O+"))
+
+    def test_rotulo_sem_valor_nao_vira_item(self):
+        self.assertEqual(self._campos("Bairro:\nAltura:"), set())
+
+
 class TesteCpfInvalidoParaRevisao(unittest.TestCase):
     """CPF inválido é pista para revisão, nunca dado confirmado."""
 

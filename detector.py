@@ -1,6 +1,7 @@
 import re
 from dataclasses import dataclass, field
 
+from campos import extrair_campos
 from regex_parser import *
 
 
@@ -45,6 +46,8 @@ class ItemSensivel:
     # Texto exatamente como o OCR leu. A interface usa para localizar o trecho
     # no PDF e cobri-lo, já que o valor reparado pode não existir no documento.
     original: str | None = None
+    inicio: int | None = None
+    fim: int | None = None
 
 
 @dataclass
@@ -216,6 +219,22 @@ def identificar_dados_sensiveis(
                     original=originais.get(dado) if revisar else None,
                 )
             )
+    ja_confirmados = {_chave_revisao(item.dado) for item in relatorio.itens}
+    for campo in extrair_campos(texto):
+        chave = _chave_revisao(campo["dado"])
+        if not chave or chave in ja_confirmados:
+            continue
+        ja_confirmados.add(chave)
+        relatorio.itens.append(
+            ItemSensivel(
+                dado=campo["dado"],
+                tipo=campo["tipo"],
+                risco=campo["risco"],
+                revisar=campo["revisar"],
+                inicio=campo["inicio"],
+                fim=campo["fim"],
+            )
+        )
 
     if com_revisar:
         # Importe tardio: o baseline e a censura não pagam pelo NER.

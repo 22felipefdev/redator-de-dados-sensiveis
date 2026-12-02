@@ -221,7 +221,8 @@ function buscarPorDigitos(indice: IndicePagina, alvo: string): Caixa[] {
 
 function buscar(indice: IndicePagina, alvo: string, categoria?: string): Caixa[] {
     const alvoNormalizado = normalizar(alvo);
-    if (alvoNormalizado.length < 4) return [];
+    // Valores válidos de formulário podem ter apenas 2 caracteres (20, SP, O+).
+    if (alvoNormalizado.length < 2) return [];
 
     const encontradas: Caixa[] = [];
     let posicao = indice.normalizado.indexOf(alvoNormalizado);

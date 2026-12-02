@@ -24,6 +24,17 @@ _PESSOAIS = frozenset({
     "DATA_NASCIMENTO",
     "REGISTRO_PROFISSIONAL",
     "ESTADO_CIVIL",
+    # Campos de formulário que o extrator rotulado devolve.
+    "Idade",
+    "Signo",
+    "Nome da mãe",
+    "Nome do pai",
+    "Bairro",
+    "Cidade",
+    "Estado (UF)",
+    "Logradouro",
+    "Número do endereço",
+    "Profissão",
 })
 
 _FINANCEIROS = frozenset({
