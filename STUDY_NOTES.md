@@ -1,14 +1,14 @@
 # Estudo: PrivacyDocs — `redator-de-dados-sensiveis`
 
 > Repo: https://github.com/22felipefdev/redator-de-dados-sensiveis
-> Objetivo do estudo: entender **por que a API não devolve o documento** e como a redação acontece no navegador.
+> Objetivo do estudo: entender **por que a API não devolve o documento** e como a redação passou a ser aplicada no servidor, com o navegador apenas exibindo a prévia.
 > Método: README → entrypoint → fluxo → testes → `git log`. Regra: nenhuma afirmação sem arquivo/linha ou commit.
 
 ---
 
 ## 1. Resumo em 30 segundos
 
-É um monorepo com uma **API FastAPI que só detecta** e um **front React/TypeScript que só redige**. O texto do documento **não sai do servidor** em modo padrão: a API responde com os itens sensíveis e, para imagens, as coordenadas das palavras. O navegador usa essas coordenadas para pintar retângulos pretos e re gerar o arquivo (canvas para imagem, `pdf-lib` para PDF). O pipeline de detecção é determinístico: **regex ∩ Presidio**, com Tesseract para OCR e spaCy PT — sem LLM, sem chave de API, sem internet em produção.
+É um monorepo com uma **API FastAPI que detecta e aplica a redação** e um **front React/TypeScript que só exibe a prévia**. O texto do documento **não sai do servidor** em modo padrão: a API responde com os itens sensíveis e, para imagens, as coordenadas das palavras. O navegador usa essas coordenadas apenas para destacar os itens na prévia; ao confirmar, o front envia a escolha para `/api/censurar`, que devolve o arquivo já redigido. O pipeline de detecção é determinístico: **regex ∩ Presidio**, com Tesseract para OCR e spaCy PT — sem LLM, sem chave de API, sem internet em produção.
 
 **Exceção — IA contextual (opt-in):** com `IA_CONTEXTO=1`, o texto do documento é enviado ao provedor externo configurado (ex.: OpenRouter). Antes de sair, a API cobre com `█` todos os trechos já decididos por regex/Presidio (incluindo repetições e formas escritas de CNPJ), preservando índices e quebras de linha; sugestões sobreposta a uma área confirmada são descartadas. Só o que sobrar depois da máscara pode sair para o provedor. A escolha final continua sendo do cliente (`selecionar_por_padrao: false`, `revisar: true`). Nunca saem fornecedor, modelo nem chave — apenas `ia_contexto_disponivel`.
 
@@ -30,7 +30,7 @@ flowchart LR
     O --> D
     D --> A
     A -->|"AnaliseResponse<br/>sem texto bruto"| W
-    W -->|"redacao local<br/>canvas + pdf-lib"| S["arquivo anonimizado"]
+    W -->|"POST /api/censurar<br/>redacao no servidor"| S["arquivo anonimizado"]
 ```
 
 ---
@@ -57,7 +57,8 @@ sequenceDiagram
     A->>D: identificar_dados_sensiveis
     D-->>A: Relatorio com itens
     A-->>U: AnaliseResponse sem campo texto
-    U->>U: localiza regioes, pinta retangulos, gera arquivo
+    U->>A: POST /api/censurar (arquivo + itens escolhidos)
+    A-->>U: arquivo redigido
 ```
 
 **Arquivos reais do fluxo:** `web/src/App.ts:239` (`analisar`) → `api.py:143` (`analisar`) → `ocr_posicoes.py:22` (`analisar_imagem`) → `regex_parser.py:229` (`extrair_evidencias`) → `presidio_detector.py:122` (`analisar_texto`) → `detector.py:104` (`identificar_dados_sensiveis`).
@@ -138,14 +139,14 @@ Esse diagrama expõe o risco número 1 do sistema: **a decisão final é do usu�
 
 | # | Decisão | Por quê | Evidência | Trade-off |
 |---|---|---|---|---|
-| 1 | API não devolve o documento | PII trafega o mínimo possível; redação fora do servidor | `api.py:221-234`; teste `test_api.py:70-71` | Front precisa fazer o trabalho pesado |
+| 1 | `/api/analisar` não devolve o documento | A análise expõe só os itens; o original só volta redigido por `/api/censurar` | `api.py:221-234`; teste `test_api.py:70-71` | O front precisa enviar o arquivo de novo para gerar a versão censurada |
 | 2 | Contrato fixo com `response_model` | Campo interno nunca vaza por acidente | `api.py:82-108`; `test_api.py:170-192` | Qualquer novo campo exige atualizar o modelo |
 | 3 | Interseção regex ∩ Presidio | Reduz falso positivo em troca de perder casos que só um dos dois vê | `detector.py:34-101` | Recall depende dos dois concordarem |
 | 4 | Leitura **única** do OCR para imagens | Antes eram até 6 chamadas ao Tesseract por imagem | `ocr_posicoes.py:1-6` (docstring), `41-58`; commit `966160c` | Escala/borda precisam ser desfeitas na saída (`ocr_posicoes.py:82-89`) |
 | 5 | Cache LRU em memória por SHA-256 | OCR é caro; nada de PII em disco | `api.py:58,66-77,111-112,183-188`; `test_api.py:125-135` | Só para imagens; chave é por bytes, não por nome |
 | 6 | Semáforo + fila com 503 | OCR/PDF são CPU-bound; sem limite, todas as requisições ficam lentas | `api.py:60-63,170-175,199`; `test_api.py:159-168,194-203` | Rejeita requisição em vez de enfileirar indefinitely |
 | 7 | Valida assinatura (magic bytes) e usa só o basename | Extensão fornecida pelo cliente não é confiável | `api.py:115-135,147`; `test_api.py:94-99,116-123` | Formatos novos exigem nova regra |
-| 8 | PDF é **rasterizado** antes de virar PDF de saída | Retângulo preto sobre a imagem garante que o texto não continue acessível embaixo | `web/src/App.ts:538-583` | Perde camada de texto (não pesquisável) e aumenta o arquivo |
+| 8 | PDF é **rasterizado** no servidor antes de virar PDF de saída | Retângulo preto sobre a imagem garante que o texto não continue acessível embaixo | `censura.py:740-864`; `TesteCensura` | Perde camada de texto (não pesquisável) e aumenta o arquivo |
 | 9 | Baseline chama a própria função da API | Evita que o gate aceite um item que a API descarta | `eval/baseline.py:159-178`; commit `85d90a8` | A métrica herda qualquer bug do detector |
 | 10 | Gate único `ci/verificar.py` | Um comando decide merge: sintaxe, testes, recall ≥ 99%, FP ≤ 2, build/lint, pip-audit, Trivy | `ci/verificar.py:70-223` | Depende de ferramentas locais (npm, pip-audit, trivy) |
 | 11 | Front sem JSX, só `createElement` | TypeScript puro, sem transformação de JSX no caminho | `web/src/App.ts:1-6`; `web/package.json` | Código de UI mais verboso |
@@ -170,8 +171,8 @@ Esse diagrama expõe o risco número 1 do sistema: **a decisão final é do usu�
 3. **Lógica de colisão duplicada.** `detector.py:82-93` resolve CPF/RG e CNPJ/cartão; `regex_parser.py:220-226` tem `remover_colisoes`, usado só no baseline (`eval/baseline.py:291-292`). Duas implementações podem divergir.
 4. **`from ... import *`** em `detector.py:3` e `presidio_detector.py:6` polui o namespace e atrapalha o "Find Usages" do PyCharm.
 5. **spaCy é carregado no import do módulo** (`presidio_detector.py:8-20`), inclusive para `/api/saude`. *Cold start e memória por worker.*
-6. **O usuário pode baixar sem censurar nada.** `revisar` é apenas visual (`web/src/App.ts:618-620`); `gerarArquivo` só pinta itens selecionados.
-7. **Texto não é redigido.** `web/src/App.ts:478-481` devolve o original e a tela avisa (`:714`). É um gap funcional explícito, não um bug escondido.
+6. **Nada é baixado sem escolha explícita.** `gerar` só chama `/api/censurar` quando há itens selecionados e o modo é `api` (`web/src/App.ts:277-328`); sem servidor, nenhum arquivo é gerado.
+7. **Texto não é redigido.** Para `.txt`, `gerar` devolve o original e a tela avisa; a API recusa a censura de texto com `415` (C8). É um gap funcional explícito, não um bug escondido.
 
 ---
 
@@ -275,7 +276,7 @@ Nunca logar o conteúdo do arquivo — os testes `test_api.py:137-157` garantem 
 
 ## 13. Apresentação final — roteiro de 7 minutos
 
-**Tese:** a separação API/front não é moda, é privacidade. O documento nunca volta do servidor.
+**Tese:** a separação API/front não é moda, é privacidade. O documento original nunca volta do servidor; só a versão já redigida.
 
 ### 0:00–1:00 — O problema (sem código)
 
@@ -283,7 +284,7 @@ Antes, anonimizar significava enviar o documento inteiro a um serviço e confiar
 
 ### 1:00–2:00 — O mapa
 
-Mostre o `flowchart` da seção 2. Frase: *"Quatro módulos, um contrato, dois donos de responsabilidade: a API detecta, o navegador redige."*
+Mostre o `flowchart` da seção 2. Frase: *"Quatro módulos, um contrato, um dono da decisão: a API detecta e redige; o navegador só mostra a prévia."*
 
 ### 2:00–3:30 — O fluxo real
 
@@ -566,3 +567,5 @@ O item 47 fecha C5 (pós-processamento controlado) como item de evidência, no m
 O item 48 fecha C8 (arquivos de texto) pela segunda opção que o próprio plano admitia: recusa explícita em vez de censura real no `.txt`. A regressão foi escrita antes e falhou com `400 != 415`; a correção entrou antes da checagem de extensão da censura e devolve `415` com mensagem clara para `.txt`, `.csv`, `.json`, `.log` e `.py` — "a censura real só é gerada para PDF e imagem" — sem ecoar o dado no corpo. O original nunca volta como se fosse censurado, que é o que C8 proíbe. A análise de texto pelo `/api/analisar` continua funcionando, com teste próprio, porque a recusa vale só para a geração do arquivo censurado. A matriz de ambiguidade ganhou a linha correspondente e o status do plano marcou C8 como concluído.
 
 O item 49 completa a separação entre rótulo e valor pela forma do campo, não por uma lista de rótulos. A regressão veio antes: `Peso: 20kg` virava item `Peso`/`20`, `Altura: 1,82m` virava `Altura`/`1,82`, e o NER devolvia `LOCALIZACAO: "Peso"`, `LOCALIZACAO: "Altura"` e `NOME_PESSOA: "Maria...\nCPF"` para `revisar`; no cliente, `buscar` casava `PE` dentro de `peso` por substring. A correção tem quatro partes. Primeiro, `campos.separar_rotulo` e `e_rotulo_sozinho` reconhecem a forma `rótulo + separador + valor` (`:`, `=`, `–`/`—`, ` - `) e cortam o rótulo; o item passa a carregar `rotulo` separado de `dado` no JSON, e nome com uma palavra (`Nome: Joao`) passa a ser confirmado porque o separador já delimita o valor. Segundo, `presidio_detector._limpar_entidade_local` corta o trecho na primeira linha, remove o rótulo, descarta o que sobrar com menos de 3 letras e ignora rótulos já tratados por `campos.py`. Terceiro, `ia_contexto._sem_rotulo` usa a mesma regra genérica, então `Matrícula: 998877` entrega `998877` mesmo sem o rótulo estar em lista alguma. Quarto, `detection.ts` ganhou `bordaDeValor`: valores com letras exigem fronteira de palavra (e siglas de 1–2 letras só casam na forma exata), enquanto números aceitam unidade colada (`20kg`) mas não outro dígito (`2024`). Os 15 testes de `TesteCampoDeRevisao`/`TesteRotuloDeSugestaoIa` passaram, a suíte da API fechou em 233 testes, o gate manteve `recall=99%`/`FP=2` e o web passou em typecheck, lint e build.
+
+O item 50 remove o resto da censura que ainda morava no cliente. O `/api/censurar` já era quem aplicava a tarja desde `d9e2f27`, então `gerarPdfCensurado`, `gerarImagemCensurada`, `aplicarTarjas` e o helper `extensaoImagem` ficaram sem chamador: eram código morto que ainda baixava `pdf-lib` para o bundle. A limpeza apaga essas funções de `document.ts`, retira a dependência `pdf-lib` de `web/package.json`/`package-lock.json` e atualiza README, `web/README.md`, `PLANO_DPO.md` e este estudo para a regra atual: o navegador só renderiza a prévia com `pdf.js` e mostra o arquivo devolvido pela API. A detecção local e o desenho manual de áreas continuam, porque são funcionalidades de prévia e de escolha do cliente, não censura no front. O web passou em build, lint e typecheck; o gate completo manteve `recall=99%`/`FP=2`.

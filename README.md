@@ -3,11 +3,11 @@
 Monorepo com a API e a interface web do scanner.
 
 - **API (FastAPI):** recebe PDF, imagem ou texto e detecta dados sensíveis; `POST /api/censurar` aplica a redação de fato no servidor (tarja preta em imagens/PDFs, texto removido).
-- **Front (React):** mostra a prévia, separa o que regex/Presidio decidiu das sugestões da IA (sempre desmarcadas) e aplica a redação **no navegador**, com `pdf.js` e `pdf-lib`.
+- **Front (React):** mostra a prévia, separa o que regex/Presidio decidiu das sugestões da IA (sempre desmarcadas) e envia a escolha para a API, que aplica a redação; o navegador só renderiza com `pdf.js`.
 - **Runtime determinístico por padrão:** regex + Presidio + Tesseract. A IA de contexto é opt-in (`IA_CONTEXTO=1`), nunca cria ou corrige dados, e as referências LGPD são anexadas pela API.
 - **Hotfixes de estabilização (branch `hotfix/scanner-estabilizacao`):** OCR em scan com texto nativo, CNPJ alfanumérico, contexto de cartão por palavra inteira, decodificador único UTF-8/cp1252, tetos de itens/dados e MIME por extensão, bloqueio 413 no proxy e na API (inclusive corpo chunked sem `Content-Length`), `Content-Disposition` higienizado, mascaramento de dados confirmados antes de enviar ao provedor de IA, e OCR com timeout, teto de páginas/pixels e metade das chamadas ao Tesseract.
 
-A API não devolve o documento: responde com os trechos detectados, classificação, risco, sinalização de revisão e — para imagens/PDFs digitalizados — as posições das palavras para o navegador pintar a redação.
+A API não devolve o documento: responde com os trechos detectados, classificação, risco, sinalização de revisão e — para imagens/PDFs digitalizados — as posições das palavras para o navegador destacar os itens na prévia; a redação é aplicada pela API.
 
 Além de CPF, CNPJ, RG, cartão, e-mail, telefone, data de nascimento, ofício, agência, conta e PIX, o backend confirma **CEP, CNH, título e PIS/NIS** quando regex e Presidio concordam. CEP sem hífen e os demais documentos exigem rótulo explícito: números de protocolo ou tabela não viram documento só por terem 8 a 12 dígitos. Se um desses valores for igual a um CPF confirmado, o CPF prevalece na classificação.
 
@@ -27,7 +27,7 @@ Além de CPF, CNPJ, RG, cartão, e-mail, telefone, data de nascimento, ofício, 
 ├── web/                                        # front React/TypeScript (sem JSX)
 │   ├── src/App.ts                              # fluxo envio → revisão → download
 │   ├── src/components/redactor/                # cabeçalho, upload, prévia, achados, resultado
-│   ├── src/lib/redactor/                       # contrato, API, detecção e pdf.js/pdf-lib
+│   ├── src/lib/redactor/                       # contrato, API, detecção e prévia com pdf.js
 │   ├── Dockerfile                              # dev (Vite)
 │   └── Dockerfile.prod                         # produção (Nginx não privilegiado)
 ├── ci/                                         # gate, testes do gate e dos workflows
@@ -40,7 +40,7 @@ Além de CPF, CNPJ, RG, cartão, e-mail, telefone, data de nascimento, ofício, 
 └── docker-compose*.yml                         # dev, produção e deploy por digest
 ```
 
-O antigo repositório `22felipefdev/redator-web` permanece apenas como histórico. A fonte canônica do front é `web/` neste repositório. O visual foi portado do protótipo `redesign-de-app-redator`, mas a implementação usa Vite/React com `React.createElement` em arquivos `.ts` (sem JSX), Tailwind 4 via PostCSS e fontes IBM Plex. A prévia e as tarjas são aplicadas no navegador (`pdf.js`/`pdf-lib`); a API apenas classifica. Imagens usam OCR com coordenadas quando `posicoes` está presente, e arquivos de texto voltam intactos — só são sinalizados. Nenhum nome de fornecedor ou modelo aparece na interface.
+O antigo repositório `22felipefdev/redator-web` permanece apenas como histórico. A fonte canônica do front é `web/` neste repositório. O visual foi portado do protótipo `redesign-de-app-redator`, mas a implementação usa Vite/React com `React.createElement` em arquivos `.ts` (sem JSX), Tailwind 4 via PostCSS e fontes IBM Plex. A prévia é renderizada no navegador (`pdf.js`); a redação é aplicada pela API (`/api/censurar`), e o front só mostra o arquivo devolvido. Imagens usam OCR com coordenadas quando `posicoes` está presente, e arquivos de texto voltam intactos — só são sinalizados. Nenhum nome de fornecedor ou modelo aparece na interface.
 
 ## Executando
 
@@ -203,7 +203,7 @@ A trilha consultável fica em memória, com sequência monotônica e cadeia SHA-
 }
 ```
 
-`posicoes` existe quando há OCR com coordenadas. Texto puro apenas sinaliza os itens; a redação do PDF original é feita no navegador. O contrato é fixado por `response_model` (Pydantic usado apenas nos modelos de resposta do FastAPI).
+`posicoes` existe quando há OCR com coordenadas. Texto puro apenas sinaliza os itens; a redação de PDFs e imagens é feita pela API. O contrato é fixado por `response_model` (Pydantic usado apenas nos modelos de resposta do FastAPI).
 
 ## Verificação
 

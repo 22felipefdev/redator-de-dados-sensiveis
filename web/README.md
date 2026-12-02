@@ -1,6 +1,6 @@
 # Front React
 
-Interface web do scanner, escrita em TypeScript **sem JSX** (`React.createElement` em `src/App.ts`). A API apenas detecta; a prévia e a redação acontecem no navegador com `pdf.js` e `pdf-lib`.
+Interface web do scanner, escrita em TypeScript **sem JSX** (`React.createElement` em `src/App.ts`). A API detecta e aplica a redação; o navegador só renderiza a prévia com `pdf.js` e mostra o arquivo devolvido.
 
 ## Executar
 

@@ -11,7 +11,7 @@
 
 ### 1.1 Situação atual (comprovada no repositório)
 - A API detecta dados por **regex + Presidio locais**; Tesseract faz OCR local; nenhum texto bruto volta na resposta da análise.
-- A redação é aplicada no navegador para imagem/PDF; `/api/censurar` também existe para redação no servidor.
+- A redação de imagem/PDF é aplicada pela API (`/api/censurar`); o front só renderiza a prévia e mostra o arquivo devolvido.
 - Não há **autenticação, autorização, tenant, auditoria persistente, retenção/apagamento formal** implementados no código da API.
 - `IA_CONTEXTO` é **opt-in**, desligado por padrão e fora do gate determinístico. Quando ligado, o texto **com os trechos confirmados mascarados por `█`** pode sair para provedor externo; sugestões sobrepostas a confirmados são descartadas. A auditoria do Copilot afirma “texto integral”, mas isso está desatualizado em relação ao código atual.
 - A escolha e a contratação de eventual IA licenciada ficam com a **DPO**, fora do escopo técnico deste plano. O time mantém apenas o adaptador isolado e o contrato estável: a API expõe só `ia_contexto_disponivel`; fornecedor, modelo e chave não aparecem na resposta nem na UI; o mascaramento, o timeout, o campo `origem: "contexto"` e a regra de nunca pré-marcar sugestões permanecem como estão.
@@ -237,6 +237,7 @@ Proposta técnica para aprovação do DPO, na mesma linha da matriz de risco. Na
 | 2026-12-01 | 1.6 | Regras de pós-processamento de OCR (seção 8) como evidência de C5: cada correção é limitada a um padrão conhecido, não completa dado ausente e está travada por teste de regressão. |
 | 2026-12-01 | 1.7 | C8 fechado por recusa explícita: arquivos de texto recebem `415` com mensagem clara na censura, nunca o original “com aviso”; a análise de texto continua aceita. |
 | 2026-12-02 | 1.8 | Separação genérica entre rótulo e valor: NER não devolve rótulo nem atravessa linha, siglas de 2 letras não viram sugestão e o cliente só tarja valor em borda de palavra (com unidade após número). |
+| 2026-12-02 | 1.9 | Censura do front removida: `gerarPdfCensurado`, `gerarImagemCensurada`, `aplicarTarjas` e a dependência `pdf-lib` saíram; o navegador só renderiza a prévia e a redação continua exclusiva de `/api/censurar`. |
 
 > Este documento é um **plano**, não um relatório de conformidade. A aprovação final depende de evidências das fases acima e da avaliação do DPO.
 
