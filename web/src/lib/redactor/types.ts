@@ -68,6 +68,8 @@ export interface ItemApi {
     original: string | null;
     origem?: string;
     selecionar_por_padrao?: boolean;
+    // Coordenadas relativas às dimensões da página, calculadas pelo servidor.
+    caixas?: Caixa[] | null;
     confianca?: number | null;
     referencias_lgpd?: ReferenciaLgpd[];
 }
@@ -99,7 +101,7 @@ export interface Resultado {
     url: string;
     nome: string;
     tamanho: number;
-    areas: number;
+    quantidadeDados: number;
     paginas: PaginaVisivel[];
     referencias: string[];
     texto: boolean;

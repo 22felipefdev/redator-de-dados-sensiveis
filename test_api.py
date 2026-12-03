@@ -2113,6 +2113,46 @@ class TesteAnalise(unittest.TestCase):
         self.assertTrue(dados["posicoes"]["palavras"])
         self.assertTrue(any(item["tipo"] == "CPF" for item in dados["itens"]))
 
+    def test_cpf_formatado_e_contiguo_formam_um_achado_com_duas_caixas(self):
+        valores = ["123.456.789-09", "12345678909"]
+        palavras = [
+            _palavra_ocr(valor, 40, y, 250, 32, (i,))
+            for i, (valor, y) in enumerate(zip(valores, (45, 130)))
+        ]
+        leitura = {
+            "texto": "\n".join(f"CPF: {v}" for v in valores),
+            "posicoes": {"largura": 1800, "altura": 320, "palavras": palavras},
+        }
+        with patch.object(api, "analisar_imagem", return_value=leitura):
+            resposta = cliente.post(
+                "/api/analisar", files={"arquivo": ("dois.png", imagem_com_cpf(), "image/png")},
+            )
+        self.assertEqual(resposta.status_code, 200)
+        cpf, = [item for item in resposta.json()["itens"] if item["tipo"] == "CPF"]
+        self.assertEqual([caixa["y"] for caixa in cpf["caixas"]], [45 / 320, 130 / 320])
+        for valor in valores:
+            alvos, _, _, _ = censura._alvos_selecionados(leitura["texto"], [{"tipo": "CPF", "dado": valor}])
+            self.assertEqual(len(censura._caixas_de_variantes(palavras, alvos[0])), 2)
+
+    def test_email_com_arroba_ilegivel_tem_caixa_e_aguarda_revisao(self):
+        valor = "joana.teste92 Bexample.com"
+        leitura = {
+            "texto": f"E-mail\t{valor}",
+            "posicoes": {
+                "largura": 1800, "altura": 320,
+                "palavras": [_palavra_ocr(valor, 45, 50, 500, 35, (1,))],
+            },
+        }
+        with patch.object(api, "analisar_imagem", return_value=leitura):
+            resposta = cliente.post(
+                "/api/analisar", files={"arquivo": ("email.png", imagem_com_cpf(), "image/png")},
+            )
+        self.assertEqual(resposta.status_code, 200)
+        email, = [item for item in resposta.json()["revisar"] if item["tipo"] == "E-mail"]
+        self.assertEqual(email["dado"], valor)
+        self.assertFalse(email["selecionar_por_padrao"])
+        self.assertEqual(len(email["caixas"]), 1)
+
     def test_extensao_invalida(self):
         resposta = cliente.post(
             "/api/analisar",

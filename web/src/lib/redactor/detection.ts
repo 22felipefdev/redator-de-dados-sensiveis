@@ -1,4 +1,4 @@
-import type { Caixa, Dado, Dominio, ItemApi, Trecho } from './types';
+import type { Caixa, Dado, Dominio, ItemApi, PaginaVisivel, Trecho } from './types';
 
 // Comparação tolerante a pontuação, espaços e acentos: o backend devolve o
 // valor normalizado, enquanto o PDF/OCR traz o texto como está no documento.
@@ -306,8 +306,21 @@ function comunDoItem(item: ItemApi, id: string, caixas: Caixa[], pagina: number)
     };
 }
 
-export function detectarComApi(itens: ItemApi[], indices: IndicePagina[]): Dado[] {
+export function detectarComApi(itens: ItemApi[], indices: IndicePagina[], paginas: PaginaVisivel[]): Dado[] {
     return itens.map((item, i) => {
+        if (item.caixas) {
+            const caixas = item.caixas.flatMap((caixa) => {
+                const pagina = paginas[caixa.pagina];
+                return pagina ? [{
+                    pagina: caixa.pagina,
+                    x: caixa.x * pagina.largura,
+                    y: caixa.y * pagina.altura,
+                    largura: caixa.largura * pagina.largura,
+                    altura: caixa.altura * pagina.altura,
+                }] : [];
+            });
+            return comunDoItem(item, `api-${i}`, caixas, caixas[0]?.pagina ?? 0);
+        }
         // Um e-mail partido pode ter outro campo entre os pedaços ("Idade 34").
         // Buscar cada parte separadamente evita marcar só metade do valor; as
         // partes vêm de `original`, que o servidor já limitou ao dado real.

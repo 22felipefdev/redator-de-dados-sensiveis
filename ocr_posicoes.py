@@ -9,6 +9,7 @@ import os
 import pytesseract
 from PIL import Image, ImageOps
 
+from layout import linhas_de, mesclar_palavras, texto_de_linhas
 from ocr import (
     BORDA,
     ESCALA_MAXIMA,
@@ -43,55 +44,6 @@ def _palavras_de(dados, escala):
             }
         )
     return palavras
-
-
-def _sobreposicao_area(a, b):
-    largura = max(
-        0, min(a["x"] + a["largura"], b["x"] + b["largura"]) - max(a["x"], b["x"])
-    )
-    altura = max(
-        0, min(a["y"] + a["altura"], b["y"] + b["altura"]) - max(a["y"], b["y"])
-    )
-    return largura * altura
-
-
-def _mesclar_palavras(base, extra):
-    """Mantém palavras repetidas uma só vez e preserva leituras diferentes."""
-    mescladas = list(base)
-    for palavra in extra:
-        area = max(1, palavra["largura"] * palavra["altura"])
-        repetida = any(
-            palavra["texto"] == existente["texto"]
-            and _sobreposicao_area(palavra, existente)
-            > 0.4 * min(area, existente["largura"] * existente["altura"])
-            for existente in mescladas
-        )
-        if not repetida:
-            mescladas.append(palavra)
-    return mescladas
-
-
-def _linhas_de(palavras):
-    """Agrupa palavras por sobreposição vertical e devolve linhas ordenadas."""
-    linhas = []
-    for palavra in sorted(palavras, key=lambda p: (p["y"] + p["altura"] / 2, p["x"])):
-        topo = palavra["y"]
-        base = topo + palavra["altura"]
-        melhor = None
-        melhor_area = 0
-        for linha in linhas:
-            linha_topo = min(p["y"] for p in linha)
-            linha_base = max(p["y"] + p["altura"] for p in linha)
-            area = max(0, min(base, linha_base) - max(topo, linha_topo))
-            if area > melhor_area:
-                melhor_area = area
-                melhor = linha
-        if melhor is None or melhor_area < palavra["altura"] * 0.5:
-            linhas.append([palavra])
-        else:
-            melhor.append(palavra)
-    linhas.sort(key=lambda linha: min(p["y"] for p in linha))
-    return linhas
 
 
 def analisar_imagem(caminho):
@@ -136,19 +88,13 @@ def analisar_imagem(caminho):
     # um número que a base errou (ex.: 764 vs 754). Unir as palavras que não
     # colidem preserva a localização das duas ocorrências sem inventar texto.
     candidatos.sort(key=lambda item: item[0], reverse=True)
-    palavras = _mesclar_palavras(candidatos[0][1], candidatos[1][1])
-    linhas = _linhas_de(palavras)
+    palavras = mesclar_palavras(candidatos[0][1], candidatos[1][1])
+    linhas = linhas_de(palavras)
 
     palavras_ordenadas = [
         palavra for linha in linhas for palavra in sorted(linha, key=lambda p: p["x"])
     ]
-    texto = "\n".join(
-        " ".join(
-            palavra["texto"]
-            for palavra in sorted(linha, key=lambda p: p["x"])
-        )
-        for linha in linhas
-    )
+    texto = texto_de_linhas(linhas)
 
     return {
         "texto": texto,

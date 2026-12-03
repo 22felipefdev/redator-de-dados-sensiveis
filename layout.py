@@ -154,3 +154,12 @@ def palavras_sem_rotulos(palavras):
         if direita for palavra in esquerda
     }
     return [palavra for palavra in palavras if id(palavra) not in rotulos]
+
+
+def palavras_de_valores(palavras):
+    """Agrupa caixas da mesma linha, usando só a coluna de valores em formulários."""
+    return [
+        {**palavra, "linha": ("layout", indice)}
+        for indice, (rotulo, valor) in enumerate(separar_colunas(linhas_de(palavras)))
+        for palavra in (valor or rotulo)
+    ]

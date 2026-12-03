@@ -174,7 +174,7 @@ export default function App() {
                     encontrados =
                         tipoDetectado === 'texto'
                             ? itensParaTexto(itensApi)
-                            : detectarComApi(itensApi, indices);
+                            : detectarComApi(itensApi, indices, novasPaginas);
                     setIaContextoDisponivel(resposta.ia_contexto_disponivel ?? false);
                     const perfisRecebidos = resposta.perfis ?? [];
                     setPerfis(perfisRecebidos);
@@ -353,7 +353,7 @@ export default function App() {
                 url: URL.createObjectURL(blob),
                 nome,
                 tamanho: blob.size,
-                areas: tipo === 'texto' ? dados.length : censuraveis.length,
+                quantidadeDados: tipo === 'texto' ? dados.length : censuraveis.length,
                 paginas: previa,
                 referencias,
                 texto: tipo === 'texto',

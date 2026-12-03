@@ -170,6 +170,12 @@ def _chave_revisao(valor: str) -> str:
     return re.sub(r"\W", "", valor, flags=re.UNICODE).casefold()
 
 
+def chave_do_achado(tipo: str, dado: str) -> tuple[str, str]:
+    if tipo == "CPF" and PADRAO_CPF.fullmatch(dado):
+        return tipo, normalizar_digitos(dado)
+    return tipo, dado.casefold()
+
+
 def identificar_dados_sensiveis(
         texto: str,
         evidencias_regex=None,
@@ -209,7 +215,7 @@ def identificar_dados_sensiveis(
         revisar = chave in ("emails_reparados", "emails_quebrados")
         for valor in confirmadas.get(chave, []):
             dado = str(valor).strip()
-            identificador = (tipo, dado.casefold())
+            identificador = chave_do_achado(tipo, dado)
             if not dado or identificador in vistos:
                 continue
             vistos.add(identificador)
@@ -244,11 +250,26 @@ def identificar_dados_sensiveis(
         # Importe tardio: o baseline e a censura não pagam pelo NER.
         from presidio_detector import analisar_entidades_locais
 
-        ja_vistos = {_chave_revisao(item.dado) for item in relatorio.itens}
+        ja_vistos = {
+            _chave_revisao(valor) for item in relatorio.itens
+            for valor in (item.dado, item.original) if valor
+        }
         spans_confirmados = [
             (item.inicio, item.fim) for item in relatorio.itens
             if item.inicio is not None and item.fim is not None
         ]
+        for email in extrair_emails_provaveis(texto):
+            dado = email["valor_ocr"]
+            chave = _chave_revisao(dado)
+            if chave in ja_vistos or any(
+                email["inicio"] < fim and inicio < email["fim"] for inicio, fim in spans_confirmados
+            ):
+                continue
+            ja_vistos.add(chave)
+            relatorio.revisar.append(ItemSensivel(
+                dado=dado, tipo="E-mail", risco="medio", revisar=True,
+                inicio=email["inicio"], fim=email["fim"],
+            ))
         for valor in extrair_cpfs_invalidos(texto):
             chave = _chave_revisao(valor)
             if chave in ja_vistos:

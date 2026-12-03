@@ -36,9 +36,11 @@ from censura import (
     censurar_imagem,
     censurar_pdf,
     limpar_pdf,
+    localizar_achado,
 )
 from detector import identificar_dados_sensiveis
 from dominios import DOMINIOS, dominio_de
+from layout import palavras_de_valores
 from ocr import (
     EXTENSOES_IMAGEM,
     EXTENSOES_TEXTO,
@@ -426,6 +428,14 @@ class ReferenciaResponse(BaseModel):
     url: str
 
 
+class CaixaResponse(BaseModel):
+    pagina: int
+    x: float
+    y: float
+    largura: float
+    altura: float
+
+
 class ItemResponse(BaseModel):
     dado: str
     tipo: str
@@ -441,6 +451,7 @@ class ItemResponse(BaseModel):
     selecionar_por_padrao: bool = True
     inicio: int | None = None
     fim: int | None = None
+    caixas: list[CaixaResponse] | None = None
     confianca: float | None = None
     referencias_lgpd: list[ReferenciaResponse] = Field(default_factory=list)
 
@@ -662,15 +673,20 @@ def analisar(
             "Servidor ocupado. Tente novamente em instantes.",
             headers={"Retry-After": str(max(1, int(FILA_ESPERA)))},
         )
+    posicoes_paginas = {}
     try:
         with _temporario_da_requisicao() as temporario:
             caminho = Path(temporario) / f"entrada{extensao}"
             caminho.write_bytes(conteudo)
             if extensao in EXTENSOES_IMAGEM:
                 leitura = analisar_imagem(caminho)
+                posicoes = leitura["posicoes"]
+                posicoes_paginas[0] = {
+                    **posicoes, "palavras": palavras_de_valores(posicoes["palavras"]),
+                }
             else:
                 leitura = {
-                    "texto": extrair_texto(caminho),
+                    "texto": extrair_texto(caminho, posicoes_paginas=posicoes_paginas),
                     "posicoes": None,
                 }
     except prazo.LimiteDeTempoError:
@@ -750,6 +766,10 @@ def analisar(
             len(sugestoes),
             (time.perf_counter() - inicio_ia) * 1000,
         )
+
+    if extensao not in EXTENSOES_TEXTO:
+        for item in itens + itens_revisar:
+            item["caixas"] = localizar_achado(item, posicoes_paginas)
 
     if dados_auditoria is not None:
         dados_auditoria["paginas"] = auditoria.contar_paginas(texto, extensao)
@@ -938,14 +958,18 @@ def censurar(
             if extensao in EXTENSOES_IMAGEM:
                 leitura = analisar_imagem(caminho)
                 texto = leitura["texto"]
-                censurado = censurar_imagem(conteudo, texto, selecionados)
+                censurado = censurar_imagem(
+                    conteudo, texto, selecionados,
+                    palavras_analise=palavras_de_valores(leitura["posicoes"]["palavras"]),
+                )
                 tipo_mime = "image/png"
                 sufixo = perfil or "censurado"
                 extensao_saida = ".png"
             else:
-                texto = extrair_texto(caminho)
+                posicoes_paginas = {}
+                texto = extrair_texto(caminho, posicoes_paginas=posicoes_paginas)
                 prazo.verificar()
-                censurado = censurar_pdf(conteudo, texto, selecionados)
+                censurado = censurar_pdf(conteudo, texto, selecionados, posicoes_paginas=posicoes_paginas)
                 tipo_mime = "application/pdf"
                 sufixo = perfil or "censurado"
                 extensao_saida = ".pdf"

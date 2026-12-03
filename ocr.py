@@ -13,6 +13,8 @@ from layout import (
     linhas_de,
     mesclar_palavras,
     palavras_de_dados,
+    palavras_de_valores,
+    palavras_sem_rotulos,
     texto_de_linhas,
 )
 # C2: arquivo versionado com os parâmetros do OCR. É o único lugar onde
@@ -146,6 +148,24 @@ def rasterizar_pagina(pagina):
         return pagina.to_image(resolution=RESOLUCAO_DPI).original
 
 
+def palavras_nativas(pagina, resolucao=RESOLUCAO_DPI):
+    """Converte as palavras da camada de texto para a escala do raster."""
+    fator = resolucao / 72
+    palavras = []
+    for item in pagina.extract_words():
+        texto = (item.get("text") or "").strip()
+        if texto:
+            palavras.append({
+                "texto": texto,
+                "x": round(float(item["x0"]) * fator),
+                "y": round(float(item["top"]) * fator),
+                "largura": round((float(item["x1"]) - float(item["x0"])) * fator),
+                "altura": round((float(item["bottom"]) - float(item["top"])) * fator),
+                "linha": ("nativo", round(float(item["top"]), 1)),
+            })
+    return palavras
+
+
 def _preparar_imagem(imagem):
     """Corrige orientação EXIF e melhora tamanho/contraste.
 
@@ -198,7 +218,7 @@ def texto_nativo_permitido() -> bool:
     return os.getenv("PDF_TEXTO_NATIVO", "0") == "1"
 
 
-def _ocr_imagem(imagem, idioma=None):
+def _ocr_imagem(imagem, idioma=None, palavras_ocr=None):
     """Executa Tesseract. TESSERACT_CMD pode apontar para tesseract.exe no Windows.
 
     O texto é derivado do próprio `image_to_data` (metade das chamadas do
@@ -246,6 +266,8 @@ def _ocr_imagem(imagem, idioma=None):
         candidatos.sort(key=lambda item: item[0], reverse=True)
         extra = candidatos[1][1] if len(candidatos) > 1 else []
         palavras = mesclar_palavras(candidatos[0][1], extra)
+        if palavras_ocr is not None:
+            palavras_ocr.extend(palavras)
         return texto_de_linhas(linhas_de(palavras)).strip()
     except pytesseract.TesseractNotFoundError as erro:
         raise RuntimeError(
@@ -265,7 +287,7 @@ def _ocr_imagem(imagem, idioma=None):
         ) from erro
 
 
-def extrair_texto(caminho, idioma=None):
+def extrair_texto(caminho, idioma=None, *, posicoes_paginas=None):
     """Lê PDFs como imagens; o texto nativo entra só com regra explícita (C1)."""
     idioma = IDIOMA if idioma is None else idioma
     arquivo = Path(caminho)
@@ -300,13 +322,35 @@ def extrair_texto(caminho, idioma=None):
             for numero, pagina in enumerate(pdf.pages, start=1):
                 verificar_prazo()
                 verificar_tamanho_pagina(pagina, numero)
-                imagem = _preparar_imagem(rasterizar_pagina(pagina))
-                ocr = _ocr_imagem(imagem, idioma).strip()
+                raster = rasterizar_pagina(pagina)
+                imagem = _preparar_imagem(raster)
+                if posicoes_paginas is None:
+                    ocr = _ocr_imagem(imagem, idioma).strip()
+                else:
+                    palavras = []
+                    ocr = _ocr_imagem(imagem, idioma, palavras).strip()
+                    escala_x = raster.width / (imagem.width - 2 * BORDA)
+                    escala_y = raster.height / (imagem.height - 2 * BORDA)
+                    for palavra in palavras:
+                        palavra.update(
+                            x=round((palavra["x"] - BORDA) * escala_x),
+                            y=round((palavra["y"] - BORDA) * escala_y),
+                            largura=round(palavra["largura"] * escala_x),
+                            altura=round(palavra["altura"] * escala_y),
+                        )
+                    posicoes_paginas[numero - 1] = {
+                        "largura": raster.width, "altura": raster.height,
+                        "palavras": palavras_de_valores(palavras),
+                    }
                 partes = [ocr]
                 if nativo_permitido:
                     nativo = (pagina.extract_text() or "").strip()
                     if nativo and nativo not in ocr:
                         partes.insert(0, nativo)
+                    if posicoes_paginas is not None:
+                        posicoes_paginas[numero - 1]["palavras"].extend(
+                            palavras_sem_rotulos(palavras_nativas(pagina))
+                        )
                 texto = "\n".join(parte for parte in partes if parte).strip()
                 if texto:
                     textos.append(f"[Página {numero}]\n{texto}")

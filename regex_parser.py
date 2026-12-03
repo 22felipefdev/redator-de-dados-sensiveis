@@ -7,8 +7,8 @@ PADRAO_EMAIL = re.compile(
     re.IGNORECASE,
 )
 PADRAO_EMAIL_ROTULADO = re.compile(
-    r"\b(?:e-?mail|correio\s+eletr[oô]nico)\b[ \t]*:?[ \t]*([^\r\n]{5,80})",
-    re.IGNORECASE,
+    r"^[ \t]*(?:e-?mail|correio[ \t]+eletr[oô]nico)(?:[ \t]*[:=][ \t]*|[ \t]+)([^\r\n]{5,80})",
+    re.IGNORECASE | re.MULTILINE,
 )
 # O OCR troca '@' por '(D', '(dD', 'D', 'Q', '©', entre outros. O escopo
 # (?-i:...) impede que IGNORECASE transforme qualquer letra em artefato, e o
@@ -345,7 +345,7 @@ def extrair_emails_provaveis(texto: str) -> list[dict]:
     for m in PADRAO_EMAIL_ROTULADO.finditer(texto):
         bruto = m.group(1)
         valor = bruto.strip()
-        if "@" in valor or not re.search(r"\.[A-Za-z]{2,}$", valor):
+        if not re.fullmatch(r"[\w.%+()\-]+(?:[ \t]+[\w.%+()\-]+)?\.[A-Za-z]{2,}", valor):
             continue
         achados.append({
             "tipo": "EMAIL",
