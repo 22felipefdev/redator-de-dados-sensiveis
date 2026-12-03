@@ -19,7 +19,7 @@ import httpx
 import instructor
 from openai import OpenAI
 
-from campos import e_rotulo_sozinho, inicio_apos_rotulo_repetido, separar_rotulo
+from campos import e_rotulo_sozinho, inicio_do_valor, separar_rotulo
 
 logger = logging.getLogger(__name__)
 
@@ -125,6 +125,13 @@ def _sem_rotulo(trecho: str) -> tuple[str, int]:
 def _limitar_a_bloco(texto: str, inicio: int, fim: int) -> int:
     """Corta a sugestão no primeiro limite de bloco depois do início."""
     limites = []
+    primeira_quebra = texto.find("\n", inicio, fim)
+    inicio_linha = texto.rfind("\n", 0, inicio) + 1
+    if primeira_quebra >= 0 and "\t" in texto[inicio_linha:primeira_quebra]:
+        limites.append(primeira_quebra)
+    proximo_campo = re.search(r"\n[^\n\t]+\t", texto[inicio:fim])
+    if proximo_campo:
+        limites.append(inicio + proximo_campo.start())
     separador = _LINHA_EM_BRANCO.search(texto, inicio, fim)
     if separador:
         limites.append(separador.start())
@@ -237,7 +244,7 @@ def _validar(
         if inicio is None:
             continue
         fim = inicio + len(trecho_limpo)
-        inicio = inicio_apos_rotulo_repetido(texto, inicio)
+        inicio = inicio_do_valor(texto, inicio)
         if inicio >= fim:
             continue
         # Só o nome do campo (conhecido ou seguido de separador) não é dado:

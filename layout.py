@@ -1,3 +1,8 @@
+from statistics import median
+
+from campos import e_rotulo_conhecido
+
+
 def palavras_de_dados(dados, escala=1.0, borda=0):
     palavras = []
     for indice, texto in enumerate(dados["text"]):
@@ -59,9 +64,56 @@ def linhas_de(palavras):
     return linhas
 
 
+def separar_colunas(linhas):
+    """Identifica o vão entre rótulo e valor quando as duas colunas se repetem."""
+    ordenadas = [sorted(linha, key=lambda p: p["x"]) for linha in linhas]
+    candidatos = {}
+    for indice, linha in enumerate(ordenadas):
+        if len(linha) < 2:
+            continue
+        altura = median(p["altura"] for p in linha)
+        vaos = [b["x"] - (a["x"] + a["largura"]) for a, b in zip(linha, linha[1:])]
+        corte = max(range(len(vaos)), key=vaos.__getitem__) + 1
+        if vaos[corte - 1] >= 2 * altura and corte <= 6:
+            rotulo = " ".join(p["texto"] for p in linha[:corte])
+            ancora = rotulo.endswith((":", "=")) or e_rotulo_conhecido(rotulo)
+            candidatos[indice] = (corte, linha[0]["x"], linha[corte]["x"], altura, ancora)
+
+    for indice, linha in enumerate(ordenadas):
+        candidato = candidatos.get(indice)
+        if candidato is None:
+            yield linha, []
+            continue
+        corte, esquerda, direita, altura, ancora = candidato
+        vizinhos = (
+            candidatos[v] for v in range(indice - 2, indice + 3)
+            if v != indice and v in candidatos
+        )
+        # O alinhamento com um campo identificado distingue formulário de
+        # colunas de prosa ou tabelas que trazem dados dos dois lados.
+        alinhado = any(
+            abs(esquerda - x_esquerda) <= altura / 2
+            and abs(direita - x_direita) <= altura / 2
+            and (ancora or ancora_vizinha)
+            for _, x_esquerda, x_direita, _, ancora_vizinha in vizinhos
+        )
+        yield (linha[:corte], linha[corte:]) if alinhado else (linha, [])
+
+
 def texto_de_linhas(linhas):
     return "\n".join(
-        " ".join(palavra["texto"] for palavra in sorted(linha, key=lambda p: p["x"]))
-        for linha in linhas
+        "\t".join(
+            " ".join(p["texto"] for p in coluna)
+            for coluna in (esquerda, direita) if coluna
+        )
+        for esquerda, direita in separar_colunas(linhas)
     )
 
+
+def palavras_sem_rotulos(palavras):
+    """Preserva as caixas da leitura, removendo a coluna de rótulos de formulários."""
+    rotulos = {
+        id(palavra) for esquerda, direita in separar_colunas(linhas_de(palavras))
+        if direita for palavra in esquerda
+    }
+    return [palavra for palavra in palavras if id(palavra) not in rotulos]

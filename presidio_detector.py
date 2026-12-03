@@ -6,7 +6,7 @@ from presidio_analyzer.nlp_engine import NlpEngineProvider
 from campos import (
     e_rotulo_conhecido,
     e_rotulo_sozinho,
-    inicio_apos_rotulo_repetido,
+    inicio_do_valor,
     separar_rotulo,
 )
 from ocr import verificar_tamanho_texto
@@ -298,7 +298,7 @@ def _limpar_entidade_local(
     texto: str,
     inicio: int,
     fim: int,
-) -> str | None:
+) -> tuple[str, int] | None:
     """Extrai só o valor de uma entidade do NER, nunca o rótulo.
 
     O NER às vezes devolve o nome do campo ("Peso", "Altura"), junta a linha
@@ -325,12 +325,14 @@ def _limpar_entidade_local(
             return None
         inicio_linha += corte
 
-    inicio_valor = inicio_apos_rotulo_repetido(texto, inicio_linha)
+    inicio_valor = inicio_do_valor(texto, inicio_linha)
     linha = linha[inicio_valor - inicio_linha:]
     if e_rotulo_sozinho(linha, texto, inicio_valor, fim_linha):
         return None
 
-    linha = linha.strip(" \t.,;:")
+    sem_prefixo = linha.lstrip(" \t.,;:")
+    inicio_valor += len(linha) - len(sem_prefixo)
+    linha = sem_prefixo.rstrip(" \t.,;:")
     if not re.search(r"[^\W\d_]", linha, re.UNICODE):
         return None
     # Siglas de duas letras são ambíguas demais para virar sugestão; o campo
@@ -339,7 +341,7 @@ def _limpar_entidade_local(
         return None
     if e_rotulo_conhecido(linha):
         return None
-    return linha
+    return linha, inicio_valor
 
 
 def analisar_entidades_locais(texto: str) -> list[dict]:
@@ -362,10 +364,13 @@ def analisar_entidades_locais(texto: str) -> list[dict]:
         )
         if valor is None:
             continue
+        dado, inicio = valor
         limpas.append(
             {
                 "tipo": TIPOS_NER[resultado.entity_type],
-                "dado": valor,
+                "dado": dado,
+                "inicio": inicio,
+                "fim": inicio + len(dado),
             }
         )
     return limpas

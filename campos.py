@@ -200,7 +200,7 @@ _SO_COM_SEPARADOR = frozenset({
 })
 
 _PADRAO_ROTULO_VALOR = re.compile(
-    r"^\s*(?P<rotulo>[^:=]{2,45}?)\s*[:=]\s*(?P<valor>.*?)\s*$"
+    r"^\s*(?P<rotulo>[^:=\t]{2,45}?)[ ]*[:=\t]\s*(?P<valor>.*?)\s*$"
 )
 
 def _tipo_do_rotulo(rotulo: str):
@@ -249,9 +249,9 @@ def _prefixo_rotulado(linha: str):
 # --- Forma genérica do campo: rótulo + separador + valor -----------------
 # Não é uma lista de rótulos: a forma é que separa "Peso: 20kg" de uma frase.
 # NER e IA usam esta regra para devolver o valor, nunca o rótulo que o nomeia.
-_SEPARADOR_DE_ROTULO = r"(?::|=|–|—|\s[-–—]\s)"
+_SEPARADOR_DE_ROTULO = r"(?:[:=–—\t]|\s[-–—]\s)"
 _PADRAO_ROTULO_GENERICO = re.compile(
-    rf"^\s*(?P<rotulo>[^\n:=\u2013\u2014]{{1,40}}?)\s*"
+    rf"^\s*(?P<rotulo>[^\n:=\t\u2013\u2014]{{1,40}}?)[ ]*"
     rf"(?P<separador>{_SEPARADOR_DE_ROTULO})\s*"
     r"(?P<valor>\S(?:.*?\S)?)\s*$",
     re.DOTALL,
@@ -340,8 +340,8 @@ def separar_rotulo(trecho: str):
     return rotulo, valor, inicio + corte
 
 
-def inicio_apos_rotulo_repetido(texto: str, inicio: int) -> int:
-    """Corrige a posição de um trecho que começa dentro de um rótulo repetido."""
+def inicio_do_valor(texto: str, inicio: int) -> int:
+    """Limita um achado ao valor quando a linha delimita um campo."""
     inicio_linha = texto.rfind("\n", 0, inicio) + 1
     fim_linha = texto.find("\n", inicio)
     linha = texto[inicio_linha:] if fim_linha < 0 else texto[inicio_linha:fim_linha]
@@ -349,7 +349,9 @@ def inicio_apos_rotulo_repetido(texto: str, inicio: int) -> int:
     if separado is not None:
         rotulo, valor, inicio_valor = separado
     elif prefixo := _prefixo_rotulado(linha):
-        _, valor, inicio_valor, rotulo, _ = prefixo
+        definicao, valor, inicio_valor, rotulo, delimitado = prefixo
+        if not delimitado and not definicao[2](_limpar_valor(valor)):
+            return inicio
     elif inicio_linha:
         inicio_anterior = texto.rfind("\n", 0, inicio_linha - 1) + 1
         anterior = _PADRAO_ROTULO_VALOR.match(texto[inicio_anterior:inicio_linha - 1])
@@ -361,7 +363,7 @@ def inicio_apos_rotulo_repetido(texto: str, inicio: int) -> int:
     else:
         return inicio
     _, corte = _retirar_rotulo_repetido(rotulo, valor)
-    return max(inicio, inicio_linha + inicio_valor + corte) if corte else inicio
+    return max(inicio, inicio_linha + inicio_valor + corte)
 
 
 def e_rotulo_conhecido(trecho: str) -> bool:

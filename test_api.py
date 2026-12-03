@@ -3947,6 +3947,12 @@ class TesteRotuloDeSugestaoIa(unittest.TestCase):
                 self.assertEqual([item["trecho"] for item in resultado], ["Felipe"])
                 self.assertEqual(resultado[0]["inicio"], texto.index("Felipe"))
 
+    def test_sugestao_de_tabela_termina_no_limite_do_valor(self):
+        texto = "Referência\tPraça do Sol\nBairro\tCentro"
+        sugestao = self._sugestao(texto, texto, contexto=("Referência",))
+        resultado = ia_contexto._validar([sugestao], texto)
+        self.assertEqual([item["trecho"] for item in resultado], ["Praça do Sol"])
+
     def test_sexo_entrega_so_o_valor(self):
         texto = "Sexo: Feminino"
         resultado = ia_contexto._validar(
@@ -4124,6 +4130,45 @@ class TesteCamposDeFormulario(unittest.TestCase):
             "Nome: Nome Felipe", [{"tipo": "NOME_PESSOA", "dado": "Nome Felipe"}],
         )
         self.assertEqual(alvos, [{"Felipe"}])
+
+    def test_colunas_alinhadas_permanecem_campos_com_valores_distintos(self):
+        from campos import inicio_do_valor
+
+        linhas = [
+            [_palavra_ocr(rotulo, 40, y, 100, 20, (y,)),
+             _palavra_ocr(valor, 250, y, 120, 20, (y,))]
+            for y, (rotulo, valor) in enumerate((
+                ("Nome materno", "Helena Lima"),
+                ("Nome paterno", "André Costa"),
+                ("Bairro", "Centro Histórico"),
+                ("Referência", "Praça do Sol"),
+            ))
+        ]
+        texto = layout.texto_de_linhas(linhas)
+        bairro = texto.index("Centro")
+        with patch("presidio_detector.analisar_entidades_locais", return_value=[
+            {"tipo": "LOCALIZACAO", "dado": "Centro", "inicio": bairro, "fim": bairro + 6},
+        ]):
+            relatorio = identificar_dados_sensiveis(texto, com_revisar=True)
+        self.assertEqual([(i.tipo, i.dado) for i in relatorio.itens], [
+            ("Nome da mãe", "Helena Lima"),
+            ("Nome do pai", "André Costa"),
+            ("Bairro", "Centro Histórico"),
+        ])
+        self.assertEqual(relatorio.revisar, [])
+        referencia = texto.index("Referência")
+        self.assertEqual(inicio_do_valor(texto, referencia), texto.index("Praça"))
+
+    def test_contagem_e_caixas_usam_valores_inteiros(self):
+        texto = "O produto 120 usa o código AB20.\nTipo sanguíneo\tO-\nIdade\t20\nIdade:20"
+        self.assertEqual(censura._ocorrencias(texto, {"20"}), 2)
+        self.assertEqual(censura._ocorrencias(texto, {"O-"}), 1)
+        self.assertEqual(censura._variantes({"AB20"}), {"AB20"})
+        palavras = [
+            _palavra_ocr(palavra, x, 0, 9, 10, (1,))
+            for x, palavra in enumerate(("O", "produto", "usa", "O", "-"))
+        ]
+        self.assertEqual(len(censura._caixas_correspondentes(palavras, "O-")), 1)
 
 
 class TesteCpfInvalidoParaRevisao(unittest.TestCase):

@@ -1,14 +1,16 @@
 import io
 import re
 import zlib
+from itertools import groupby
 
 import pdfplumber
 import pikepdf
 import pytesseract
 from PIL import Image, ImageDraw, ImageFont, ImageOps
 
-from campos import inicio_apos_rotulo_repetido
+from campos import inicio_do_valor, separar_rotulo
 from detector import ItemSensivel, identificar_dados_sensiveis
+from layout import palavras_sem_rotulos
 from ocr import (
     IDIOMA,
     PSM_DETECCAO,
@@ -43,6 +45,8 @@ def _normalizar(texto: str) -> str:
 
 
 def _formatos(valor: str) -> set[str]:
+    if any(caractere.isalpha() for caractere in valor):
+        return {valor}
     digitos = re.sub(r"\D", "", valor)
     candidatos = {valor, digitos}
     if len(digitos) == 11:
@@ -80,7 +84,7 @@ def _alvos_confirmados(texto: str) -> list[set[str]]:
 def _confirmar_selecao_com_rotulo(
     texto: str, dado: str, tipo: str, itens: list[ItemSensivel]
 ) -> ItemSensivel | None:
-    """Reconfirma uma seleção antiga que ainda inclui o rótulo repetido."""
+    """Reconfirma uma seleção antiga que ainda inclui o rótulo do campo."""
     candidatos = []
     for item in itens:
         if tipo and item.tipo != tipo:
@@ -90,8 +94,8 @@ def _confirmar_selecao_com_rotulo(
         inicio = item.fim - len(dado)
         if (
             0 <= inicio < item.inicio
-            and texto.startswith(dado, inicio)
-            and inicio_apos_rotulo_repetido(texto, inicio) == item.inicio
+            and texto[inicio:item.fim].split() == dado.split()
+            and inicio_do_valor(texto, inicio) == item.inicio
         ):
             candidatos.append(item)
     if len(candidatos) > 1:
@@ -267,7 +271,7 @@ def _linhas_das_palavras(palavras: list[dict]) -> str:
     linhas: dict[tuple, list[str]] = {}
     for palavra in palavras:
         linhas.setdefault(palavra["linha"], []).append(palavra["texto"])
-    return "\n".join("".join(textos) for textos in linhas.values())
+    return "\n".join(" ".join(textos) for textos in linhas.values())
 
 
 def _ocorrencias(texto: str, alternativas) -> int:
@@ -277,7 +281,10 @@ def _ocorrencias(texto: str, alternativas) -> int:
     os segmentos aparecem. Variantes do mesmo valor nunca são somadas, para
     que a forma crua e a formatada não infligem a exigência de caixas.
     """
-    linhas = [_normalizar(linha) for linha in re.split(QUEBRA_LINHA, texto)]
+    linhas = []
+    for linha in re.split(QUEBRA_LINHA, texto):
+        separado = separar_rotulo(linha)
+        linhas.append((separado[1] if separado else linha).split())
     melhor = 0
     for alternativa in alternativas:
         segmentos = [
@@ -286,7 +293,7 @@ def _ocorrencias(texto: str, alternativas) -> int:
         if not segmentos:
             continue
         contagens = [
-            sum(linha.count(_normalizar(segmento)) for linha in linhas)
+            sum(1 for linha in linhas for _ in _intervalos_de_linha(linha, segmento))
             for segmento in segmentos
         ]
         melhor = max(melhor, min(contagens))
@@ -326,35 +333,46 @@ def _exigir_ocorrencias_com_caixa(
             )
 
 
+def _intervalos_de_linha(palavras: list[str], trecho: str):
+    """Localiza palavras completas, com a mesma regra na contagem e na tarja."""
+    normalizado = _normalizar(trecho)
+    if not normalizado:
+        return
+
+    # Um sinal final pode fazer parte do valor, como em A+ ou O-.
+    sinal = trecho[-1] if trecho[-1] in "+-" else ""
+    normalizadas = [_normalizar(palavra) for palavra in palavras]
+    for inicio, primeira in enumerate(normalizadas):
+        if not primeira:
+            continue
+        acumulado = ""
+        for fim in range(inicio, len(palavras)):
+            acumulado += normalizadas[fim]
+            if acumulado == normalizado:
+                if not sinal or palavras[fim].endswith(sinal):
+                    yield inicio, fim + 1
+                elif fim + 1 < len(palavras) and palavras[fim + 1] == sinal:
+                    yield inicio, fim + 2
+                break
+            if not normalizado.startswith(acumulado):
+                break
+
+
 def _caixas_de_linha(
     palavras: list[dict], trecho: str
 ) -> list[tuple[int, int, int, int]]:
     """Caixas de um trecho que cabe em uma única linha do OCR."""
-    normalizado = _normalizar(trecho)
-    if not normalizado:
-        return []
-
     caixas = []
-    for inicio, primeira in enumerate(palavras):
-        acumulado = ""
-        selecionadas = []
-        for palavra in palavras[inicio:]:
-            if palavra["linha"] != primeira["linha"]:
-                break
-            selecionadas.append(palavra)
-            acumulado += _normalizar(palavra["texto"])
-            if acumulado == normalizado:
-                caixas.append(
-                    (
-                        min(p["x"] for p in selecionadas),
-                        min(p["y"] for p in selecionadas),
-                        max(p["x"] + p["largura"] for p in selecionadas),
-                        max(p["y"] + p["altura"] for p in selecionadas),
-                    )
-                )
-                break
-            if not normalizado.startswith(acumulado):
-                break
+    for _, grupo in groupby(palavras, key=lambda p: p["linha"]):
+        linha = list(grupo)
+        for inicio, fim in _intervalos_de_linha([p["texto"] for p in linha], trecho):
+            selecionadas = linha[inicio:fim]
+            caixas.append((
+                min(p["x"] for p in selecionadas),
+                min(p["y"] for p in selecionadas),
+                max(p["x"] + p["largura"] for p in selecionadas),
+                max(p["y"] + p["altura"] for p in selecionadas),
+            ))
     return caixas
 
 
@@ -579,7 +597,7 @@ def censurar_imagem(conteudo: bytes, texto: str, itens: list[dict]) -> bytes:
 
     with Image.open(io.BytesIO(conteudo)) as aberta:
         imagem = ImageOps.exif_transpose(aberta).convert("RGB")
-        palavras = _palavras_ocr(imagem)
+        palavras = palavras_sem_rotulos(_palavras_ocr(imagem))
         desenho = ImageDraw.Draw(imagem)
         for numero, alternativas in enumerate(alvos):
             caixas = [
@@ -797,7 +815,8 @@ def censurar_pdf(conteudo: bytes, texto: str, itens: list[dict]) -> bytes:
             texto_nativo = (pagina.extract_text() or "") if nativo_permitido else ""
             palavras_nativas = _palavras_nativas(pagina) if nativo_permitido else []
             palavras_ocr = _palavras_ocr(imagem)
-            palavras = palavras_nativas + palavras_ocr
+            valores_ocr = palavras_sem_rotulos(palavras_ocr)
+            palavras = palavras_sem_rotulos(palavras_nativas) + valores_ocr
             caixas_alvos = []
             pagina_marcada = False
             for numero, alternativas in enumerate(alvos):
@@ -819,7 +838,7 @@ def censurar_pdf(conteudo: bytes, texto: str, itens: list[dict]) -> bytes:
                 [
                     textos_por_pagina.get(indice + 1, ""),
                     texto_nativo,
-                    _linhas_das_palavras(palavras_ocr),
+                    _linhas_das_palavras(valores_ocr),
                 ],
                 alvos,
                 caixas_alvos,
