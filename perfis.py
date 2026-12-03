@@ -1,9 +1,4 @@
-"""Níveis de exposição por domínio e por tipo de destinatário.
-
-Os perfis são fixos no servidor; o cliente pode ajustar os níveis de cada
-domínio antes de gerar o arquivo. Nada aqui decide o que é sensível: isso
-continua sendo regex/Presidio (ou escolha explícita da pessoa).
-"""
+"""Níveis de exposição por domínio e por tipo de destinatário."""
 
 from dominios import DOMINIOS
 
@@ -51,12 +46,7 @@ def nivel_padrao(perfil: str, dominio: str) -> str:
 
 
 def validar_niveis(bruto: object, perfil: str) -> dict[str, str]:
-    """Junta os ajustes do cliente com os padrões do perfil.
-
-    Domínio ou nível desconhecido é recusado: aceitar um valor assim poderia
-    deixar um dado visível por engano. O cliente só pode escolher entre os
-    três níveis publicados.
-    """
+    """Junta os ajustes do cliente com os padrões do perfil."""
     if bruto is None:
         return dict(PERFIS.get(perfil, PERFIS["externo"])["niveis"])
 

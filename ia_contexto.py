@@ -1,9 +1,4 @@
-"""Sugestões contextuais de dados sensíveis (adaptador de laboratório).
-
-A IA apenas sugere trechos literais do texto; a decisão final continua sendo
-regex/Presidio. Qualquer falha de configuração, rede ou validação devolve []
-para não derrubar a análise.
-"""
+"""Sugestões contextuais de dados sensíveis (adaptador de laboratório)."""
 import logging
 import os
 import queue
@@ -27,17 +22,12 @@ logger = logging.getLogger(__name__)
 
 load_dotenv()
 
-# Provedor configurável: qualquer endpoint compatível com OpenAI serve.
-# Padrão continua sendo o OpenRouter, sem mudar o comportamento existente.
 MODEL = os.getenv("IA_MODELO") or "nvidia/nemotron-3.5-super-vl:free"
 BASE_URL = os.getenv("IA_BASE_URL") or "https://openrouter.ai/api/v1"
 TIMEOUT = 30.0
-# Prazo total da chamada: o front aborta em 90 s, então a API precisa responder antes.
 TEMPO_TOTAL = float(os.getenv("IA_TEMPO_TOTAL", "60"))
 CONFIANCA_MINIMA = 0.75
 MAX_SUGESTOES = 20
-# Só um prefixo vai ao provedor: custo e volume de dado pessoal fora da infra
-# têm teto próprio, menor que o limite de processamento local do Presidio.
 IA_MAX_CARACTERES = max(1, int(os.getenv("IA_MAX_CARACTERES", "20000")))
 
 
@@ -56,7 +46,6 @@ Categoria = Literal[
     "NOME_PESSOA", "ENDERECO", "SAUDE", "RELIGIAO", "POLITICA", "SINDICATO",
     "SEXUALIDADE", "ORIENTACAO_SEXUAL", "PLANEJAMENTO_FAMILIAR",
     "GENETICO_BIOMETRICO", "ETNIA_RACA", "FILIACAO", "MENOR_IDADE",
-    # Campos comuns em atestado/receita que a regex só confirma com rótulo.
     "TELEFONE", "SEXO", "DATA_NASCIMENTO", "REGISTRO_PROFISSIONAL",
     "PLANO_SAUDE", "ESTADO_CIVIL",
 ]
@@ -102,18 +91,11 @@ def _localizar(trecho: str, texto: str, dica: int) -> int | None:
     return melhor
 
 
-# Uma linha em branco separa blocos. Uma oração que termina no fim da linha
-# também fecha o bloco; a continuação da mesma frase antes da quebra continua
-# valendo (ex.: uma linha longa que termina em " e" e segue na próxima).
 _LINHA_EM_BRANCO = re.compile(r"\r?\n[ \t]*\r?\n")
 _FIM_ORACAO_NA_LINHA = re.compile(r"[.!?;:](?=\s*\r?\n)")
 
 def _sem_rotulo(trecho: str) -> tuple[str, int]:
-    """Remove o rótulo e devolve ``(valor, deslocamento no trecho original)``.
-
-    A separação é feita pela forma do campo (rótulo curto + separador), não por
-    uma lista de rótulos: assim "Matrícula: 998877" também entrega só 998877.
-    """
+    """Remove o rótulo e devolve ``(valor, deslocamento no trecho original)``."""
     separado = separar_rotulo(trecho)
     if separado is not None:
         _, valor, deslocamento = separado
@@ -139,7 +121,6 @@ def _limitar_a_bloco(texto: str, inicio: int, fim: int) -> int:
         limites.append(separador.start())
     pontuacao = _FIM_ORACAO_NA_LINHA.search(texto, inicio, fim)
     if pontuacao:
-        # A pontuação pertence ao bloco; a quebra de linha não.
         limites.append(pontuacao.end())
     if limites:
         fim = min(limites)
@@ -176,12 +157,7 @@ def _sobrepoe(inicio: int, fim: int, spans: list[tuple[int, int]]) -> bool:
 
 
 def _separar_sobreposicoes(sugestoes: list[dict], texto: str) -> list[dict]:
-    """Recorta trechos sobrepostos para que cada sugestão tenha um só tipo.
-
-    Vai do menor para o maior: um nome dentro de um endereço vira nome, e o
-    endereço fica em dois trechos ao redor dele. A união do que será censurado
-    continua a mesma — só a rotulagem e as tarjas ficam mais precisas.
-    """
+    """Recorta trechos sobrepostos para que cada sugestão tenha um só tipo."""
     aceitos: list[dict] = []
     ordem = sorted(
         sugestoes,
@@ -237,13 +213,9 @@ def _validar(
     excluir = sorted(administrativos + list(spans_confirmados)) if administrativos else []
 
     for sugestao in sorted(sugestoes, key=lambda item: item.inicio):
-        # A IA às vezes devolve "Bairro: Centro" ou "Peso - 59". Sem cortar o
-        # rótulo, a tarja cairia sobre a palavra que classifica o campo e
-        # deixaria o valor exposto.
         trecho_limpo, deslocamento = _sem_rotulo(sugestao.trecho)
         if not trecho_limpo:
             continue
-        # O modelo costuma errar os índices: o código é a fonte da verdade.
         dica = sugestao.inicio + deslocamento
         inicio = _localizar(trecho_limpo, texto, dica)
         if inicio is None:
@@ -252,25 +224,18 @@ def _validar(
         inicio = inicio_do_valor(texto, inicio)
         if inicio >= fim:
             continue
-        # Só o nome do campo (conhecido ou seguido de separador) não é dado:
-        # riscar "Altura" deixaria o valor exposto e não protege ninguém.
         if e_rotulo_sozinho(texto[inicio:fim], texto, inicio, fim):
             continue
-        # O modelo pode devolver um bloco a mais; o servidor recorta nos
-        # limites gerais antes de transformar sugestão em item selecionável.
         fim = _limitar_a_bloco(texto, inicio, fim)
         if fim <= inicio:
             continue
         if sugestao_estrutural(texto, inicio, fim, sugestao.categoria, estrutura):
             continue
-        # O que o modelo viu mascarado não pode virar sugestão: o dado já
-        # foi decidido por regex/Presidio e nunca é pré-marcado pela IA.
         if not administrativos and _sobrepoe(inicio, fim, spans_confirmados):
             continue
         if sugestao.confianca < CONFIANCA_MINIMA:
             continue
 
-        # Contexto invocado precisa existir literalmente no documento.
         contexto = [
             palavra for palavra in sugestao.contexto_presidio[:4]
             if palavra and palavra in texto
@@ -302,8 +267,6 @@ def _validar(
         if len(validadas) >= MAX_SUGESTOES:
             break
 
-    # O limite de 20 vale para a resposta do modelo; o recorte pode dividir
-    # um trecho em mais de uma parte, preservando toda a área sugerida.
     return _separar_sobreposicoes(validadas, texto)
 
 
@@ -313,10 +276,7 @@ def _consultar(
     texto_original: str | None = None,
     spans_confirmados: list[tuple[int, int]] = (),
 ) -> list[dict]:
-    """Chama o endpoint configurado e devolve só o que passou pela validação.
-
-    `texto` já chega mascarado; índices e trechos são avaliados no original.
-    """
+    """Chama o endpoint configurado e devolve só o que passou pela validação."""
     http_client = httpx.Client(timeout=TIMEOUT)
 
     client = instructor.from_openai(
@@ -330,7 +290,7 @@ def _consultar(
     )
 
     resposta: RespostaContexto = client.chat.completions.create(
-        response_model=RespostaContexto,  # obrigatório no instructor 1.18
+        response_model=RespostaContexto,
         model=MODEL,
         messages=[
             {
@@ -508,8 +468,6 @@ def _consultar(
             },
         ],
         temperature=0.0,
-        # Sem max_tokens: modelos com raciocínio consomem o limite antes do JSON.
-        # Mode.JSON do instructor já envia response_format={"type": "json_object"}.
     )
 
     http_client.close()
@@ -523,8 +481,6 @@ def _consultar_com_limite(
     spans_confirmados: list[tuple[int, int]] = (),
 ) -> list[dict]:
     """Impõe prazo total e descarta resposta que chegar depois do limite."""
-    # Nada do documento (nem o texto mascarado enviado) sobrevive à requisição:
-    # cada chamada consulta o provedor de novo, sem cache em memória.
     texto_para_ia = _texto_para_ia(texto, spans_confirmados)
 
     caixa: queue.Queue[list[dict]] = queue.Queue(maxsize=1)

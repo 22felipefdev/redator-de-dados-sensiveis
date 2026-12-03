@@ -1,9 +1,4 @@
-"""Leitura única do OCR para imagens: texto e posições das palavras.
-
-Antes o texto vinha de image_to_string e as posições de outra rodada de
-image_to_data (até 6 chamadas ao Tesseract por imagem). Aqui as duas saídas
-vêm dos mesmos dados, escolhendo o PSM por confiança média como em ocr.py.
-"""
+"""Leitura única do OCR para imagens: texto e posições das palavras."""
 import os
 
 import pytesseract
@@ -22,7 +17,6 @@ from ocr import (
 )
 from prazo import chamar_tesseract, verificar as verificar_prazo
 
-# Imagens absurdamente grandes travariam o worker antes mesmo do OCR.
 MAX_PIXELS = 25_000_000
 TIMEOUT = float(os.getenv("OCR_TIMEOUT", str(TIMEOUT_PAGINA)))
 
@@ -59,8 +53,6 @@ def analisar_imagem(caminho):
             raise ValueError("imagem grande demais para processamento")
         preparada = _preparar_imagem(imagem)
 
-    # A mesma escala aplicada em _preparar_imagem; usada para voltar às
-    # coordenadas da imagem que o navegador mostra.
     escala = 1.0
     if max(largura, altura) < LADO_MINIMO:
         escala = min(ESCALA_MAXIMA, LADO_MINIMO / max(largura, altura))
@@ -84,9 +76,6 @@ def analisar_imagem(caminho):
         media = sum(confiancas) / len(confiancas) if confiancas else 0.0
         candidatos.append((media, _palavras_de(dados, escala)))
 
-    # O PSM de maior confiança média é a base, mas o outro passe pode ter lido
-    # um número que a base errou (ex.: 764 vs 754). Unir as palavras que não
-    # colidem preserva a localização das duas ocorrências sem inventar texto.
     candidatos.sort(key=lambda item: item[0], reverse=True)
     palavras = mesclar_palavras(candidatos[0][1], candidatos[1][1])
     linhas = linhas_de(palavras)

@@ -1,14 +1,6 @@
-# Zonas de limite por IP: este arquivo entra no contexto http do nginx.
 limit_req_zone $binary_remote_addr zone=api:10m rate=10r/s;
 limit_req_zone $binary_remote_addr zone=geral:10m rate=30r/s;
 
-# A trilha de auditoria não é servida pelo proxy público. O token de serviço
-# injetado em Authorization é credencial de máquina, não de administrador:
-# consultas à trilha usam a API pela rede interna, com o perfil `auditar`.
-# O bloco é um `location` exato, mais específico que qualquer prefixo, e
-# devolve 404 para não revelar que a rota existe.
-# Container não privilegiado não pode abrir portas 80/443: o compose mapeia
-# 80 -> 8080 e 443 -> 8443.
 server {
     listen 8080;
     server_name _;
@@ -19,9 +11,6 @@ server {
         return 404;
     }
 
-    # Toda entrada HTTP é redirecionada para HTTPS. `${PORTA_HTTPS}` é o
-    # sufixo calculado pelo entrypoint a partir de `HTTPS_PORT`: vazio quando
-    # o TLS está publicado em 443, `:porta` em qualquer outro caso.
     location / {
         return 301 https://$host${PORTA_HTTPS}$request_uri;
     }
@@ -31,24 +20,20 @@ server {
     listen 8443 ssl;
     server_name _;
 
-    # Não anunciar a versão do nginx em respostas nem em páginas de erro.
     server_tokens off;
 
     location = /api/auditoria {
         return 404;
     }
 
-    # Certificados montados pelo compose, fora do repositório e somente leitura.
     ssl_certificate /etc/nginx/certs/fullchain.pem;
     ssl_certificate_key /etc/nginx/certs/privkey.pem;
     ssl_protocols TLSv1.2 TLSv1.3;
     ssl_session_cache shared:SSL:10m;
     ssl_session_timeout 10m;
 
-    # HSTS: o navegador passa a exigir TLS neste domínio.
     add_header Strict-Transport-Security "max-age=31536000; includeSubDomains" always;
 
-    # O front só carrega arquivos locais e chama /api/; nada de terceiros.
     add_header Content-Security-Policy "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; font-src 'self' data:; connect-src 'self'; object-src 'none'; base-uri 'self'; form-action 'self'; frame-ancestors 'none'" always;
     add_header X-Content-Type-Options "nosniff" always;
     add_header X-Frame-Options "DENY" always;
@@ -59,7 +44,6 @@ server {
     index index.html;
 
     location /api/ {
-        # 20 MiB de arquivo + overhead do multipart: bloqueio antes do upload.
         client_max_body_size 21m;
         client_body_timeout 120s;
         limit_req zone=api burst=20 nodelay;
@@ -69,7 +53,6 @@ server {
         proxy_set_header X-Real-IP $remote_addr;
         proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
         proxy_set_header X-Forwarded-Proto $scheme;
-        # Token interno do serviço: injetado no build do container, nunca no navegador.
         proxy_set_header Authorization "Bearer ${API_AUTH_TOKEN}";
         proxy_read_timeout 120s;
     }

@@ -1,14 +1,4 @@
-"""Avalia o P2 (telefone com DDD) sobre o corpus do baseline.
-
-O ground truth do corpus tem só CPF/CNPJ/CARTAO/EMAIL/RG, mas todo documento
-traz uma linha 'Telefone: ...'. O esperado sai dessas linhas no mesmo texto
-de OCR que o sistema recebe, e é comparado com o que a API reportaria como
-Telefone. Nascimento e dados bancários não existem no corpus: esses casos
-ficam nas tabelas de positivo/negativo do test_api.py.
-
-Uso:
-    python eval/p2_avaliar.py
-"""
+"""Avalia o P2 (telefone com DDD) sobre o corpus do baseline."""
 import re
 import sys
 from pathlib import Path

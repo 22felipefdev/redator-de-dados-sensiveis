@@ -6,8 +6,6 @@ from regex_parser import *
 from saude import extrair_dados_clinicos, intervalos_administrativos
 
 
-# Tipos fixos: a classificação não depende mais de modelo externo. A ordem
-# também define a ordem de apresentação no relatório (agrupada por risco).
 TIPOS_E_RISCOS = (
     ("cpfs_validos", "CPF", "alto"),
     ("cnpjs_validos", "CNPJ", "alto"),
@@ -43,12 +41,8 @@ class ItemSensivel:
     dado: str
     tipo: str
     risco: str
-    # Nome do campo quando o valor veio de "rótulo: valor". O rótulo fica
-    # separado do dado: só `dado` pode ser censurado.
     rotulo: str | None = None
     revisar: bool = False
-    # Texto exatamente como o OCR leu. A interface usa para localizar o trecho
-    # no PDF e cobri-lo, já que o valor reparado pode não existir no documento.
     original: str | None = None
     inicio: int | None = None
     fim: int | None = None
@@ -57,8 +51,6 @@ class ItemSensivel:
 @dataclass
 class Relatorio:
     itens: list[ItemSensivel] = field(default_factory=list)
-    # Sugestões locais (NER) ficam fora de `itens`: não são confirmação, não
-    # entram no baseline e nunca chegam pré-marcadas ao cliente.
     revisar: list[ItemSensivel] = field(default_factory=list)
 
 
@@ -116,9 +108,6 @@ def cruzar_evidencias(texto, evidencias_regex, resultados_presidio):
             if normalizar(valor) in valores_presidio
         ]
 
-    # O CPF passa por validação de dígitos verificadores; o RG depende só do
-    # rótulo. Se o OCR associar o rótulo RG ao mesmo CPF, manter os dois
-    # contaria o dado duas vezes. O CPF prevalece.
     cpfs = {normalizar_digitos(v) for v in confirmadas.get("cpfs_validos", [])}
     confirmadas["rgs_rotulados"] = [
         valor
@@ -131,8 +120,6 @@ def cruzar_evidencias(texto, evidencias_regex, resultados_presidio):
         valor for valor in confirmadas.get("cartoes_credito_validados", [])
         if normalizar_digitos(valor) not in cnpjs
     ]
-    # Telefone colado e chave PIX numérica podem ser o mesmo CPF; o CPF
-    # prevalece, como no RG — o dado continua censurado, só muda o rótulo.
     confirmadas["telefones"] = [
         valor for valor in confirmadas.get("telefones", [])
         if normalizar_digitos(valor) not in cpfs
@@ -141,22 +128,17 @@ def cruzar_evidencias(texto, evidencias_regex, resultados_presidio):
         valor for valor in confirmadas.get("chaves_pix", [])
         if normalizar_digitos(valor) not in cpfs
     ]
-    # CNH, título e PIS/NIS têm o mesmo tamanho do CPF. Se o OCR associar o
-    # rótulo errado, o CPF prevalece: o dado continua censurado uma só vez.
     for chave in ("cnhs", "titulos", "pis_nis"):
         confirmadas[chave] = [
             valor for valor in confirmadas.get(chave, [])
             if normalizar_digitos(valor) not in cpfs
         ]
-    # E-mails reparados não têm '@' no OCR: não dependem do Presidio.
     confirmadas["emails_reparados"] = [
         email["valor"]
         for email in evidencias_regex.get("emails_reparados", [])
         if email.get("revisar", True)
     ]
 
-    # E-mails partidos em duas linhas só entram se o endereço reunido passar
-    # pelo Presidio. A regex sozinha não decide: as duas camadas concordam.
     confirmadas["emails_quebrados"] = [
         email["valor"]
         for email in evidencias_regex.get("emails_quebrados", [])
@@ -183,11 +165,7 @@ def identificar_dados_sensiveis(
         resultados_presidio=None,
         com_revisar: bool = False,
 ) -> Relatorio:
-    """Monta o relatório só com o que a regex e o Presidio confirmaram.
-
-    Nenhum valor é inferido: quando o OCR não leu o '@', o e-mail reparado
-    entra com revisar=True para ser conferido por uma pessoa.
-    """
+    """Monta o relatório só com o que a regex e o Presidio confirmaram."""
     if evidencias_regex is None:
         evidencias_regex = extrair_evidencias(texto)
 
@@ -258,7 +236,6 @@ def identificar_dados_sensiveis(
             ))
 
     if com_revisar:
-        # Importe tardio: o baseline e a censura não pagam pelo NER.
         from presidio_detector import analisar_entidades_locais
 
         ja_vistos = {

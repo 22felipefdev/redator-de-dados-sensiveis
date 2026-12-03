@@ -1,8 +1,4 @@
-"""Referências da LGPD anexadas às sugestões da IA.
-
-A referência é determinística: vem do texto da lei em ``knowledge/lgpd.json``.
-O modelo nunca cria artigo, texto de lei ou explicação jurídica.
-"""
+"""Referências da LGPD anexadas às sugestões da IA."""
 import json
 import logging
 from functools import lru_cache

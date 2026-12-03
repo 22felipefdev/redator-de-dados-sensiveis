@@ -39,7 +39,7 @@ interface BotaoProps {
     rel?: string;
 }
 
-/** Botão simples no estilo shadcn, sem JSX e sem dependências extras. */
+/** Renderiza um botão ou link. */
 export function Botao({
     children,
     className,

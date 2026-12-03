@@ -53,7 +53,6 @@ export async function renderizarPdf(
     bytes: Uint8Array,
     escala = 2,
 ): Promise<{ paginas: Pagina[]; trechos: Trecho[][] }> {
-    // O pdf.js transfere o buffer para o worker; a cópia preserva o original.
     const carregamento = pdfjsLib.getDocument({ data: bytes.slice() });
     const documento = await carregamento.promise;
     const paginas: Pagina[] = [];

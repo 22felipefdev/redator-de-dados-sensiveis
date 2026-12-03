@@ -118,9 +118,6 @@ reconhecedor_oficio = PatternRecognizer(
 )
 analisador.registry.add_recognizer(reconhecedor_oficio)
 
-# --- P2: os mesmos padrões do regex_parser, para a detecção exigir os dois
-# lados. Cada entidade reutiliza o PADRAO_* literal para regex e Presidio
-# nunca divergirem.
 reconhecedor_telefone = PatternRecognizer(
     supported_entity="BR_TELEFONE",
     supported_language="pt",
@@ -171,8 +168,6 @@ reconhecedor_pix = PatternRecognizer(
 )
 analisador.registry.add_recognizer(reconhecedor_pix)
 
-# Os quatro documentos adicionais usam exatamente os mesmos padrões do
-# regex_parser: a detecção só confirma quando as duas camadas concordam.
 for nome_entidade, padrao, contexto in (
     ("BR_CEP", PADRAO_CEP, ["cep", "endereco", "endereço", "postal", "logradouro"]),
     ("BR_CNH", PADRAO_CNH, ["cnh", "habilitacao", "habilitação", "motorista"]),
@@ -189,8 +184,6 @@ for nome_entidade, padrao, contexto in (
     )
 
 
-# Rótulos de telefone na mesma linha: um número com DDD também pode passar no
-# Luhn quando tem 13 dígitos, então a validação matemática sozinha não basta.
 ROTULO_TELEFONE = re.compile(
     r"telefone|telefonia|celular|fone|phone|whatsapp|\btel\b",
     re.IGNORECASE,
@@ -289,8 +282,6 @@ def analisar_texto(texto: str):
     return resultados_validos
 
 
-# O NER é o modelo local de idioma já instalado: nada sai do servidor e nenhum
-# nome de provedor/modelo é devolvido na resposta da API.
 TIPOS_NER = {"PERSON": "NOME_PESSOA", "LOCATION": "LOCALIZACAO"}
 
 
@@ -300,19 +291,12 @@ def _limpar_entidade_local(
     inicio: int,
     fim: int,
 ) -> tuple[str, int] | None:
-    """Extrai só o valor de uma entidade do NER, nunca o rótulo.
-
-    O NER às vezes devolve o nome do campo ("Peso", "Altura"), junta a linha
-    seguinte ("Maria...\\nCPF") ou uma sigla de duas letras. Nada disso é dado
-    suficiente para censurar: o valor é o que sobra depois do rótulo.
-    """
+    """Extrai só o valor de uma entidade do NER, nunca o rótulo."""
     primeira = (trecho or "").split("\n", 1)[0]
     linha = primeira.strip()
     if not linha:
         return None
 
-    # Um trecho multi-linha é cortado na primeira linha: a linha seguinte pode
-    # ser o rótulo de outro campo, não continuação do nome.
     deslocamento = len(primeira) - len(primeira.lstrip())
     inicio_linha = inicio + deslocamento
     fim_linha = inicio_linha + len(linha)
@@ -320,8 +304,6 @@ def _limpar_entidade_local(
     separado = separar_rotulo(linha)
     if separado is not None:
         rotulo, linha, corte = separado
-        # Campo conhecido já é tratado pelo extrator de campos; repetir aqui
-        # criaria uma sugestão com o tipo errado.
         if e_rotulo_conhecido(rotulo):
             return None
         inicio_linha += corte
@@ -336,8 +318,6 @@ def _limpar_entidade_local(
     linha = sem_prefixo.rstrip(" \t.,;:")
     if not re.search(r"[^\W\d_]", linha, re.UNICODE):
         return None
-    # Siglas de duas letras são ambíguas demais para virar sugestão; o campo
-    # rotulado (ex.: "Estado: PE") continua sendo confirmado pelo extrator.
     if len(re.sub(r"[^\w]", "", linha, flags=re.UNICODE)) < 3:
         return None
     if e_rotulo_conhecido(linha):

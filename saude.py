@@ -65,8 +65,6 @@ _RELATO_CLINICO = re.compile(
     r"(?:por (?:motivo|quadro) de|em raz[ãa]o de|devido\s+a))\b\s*",
     re.IGNORECASE,
 )
-# Atrás do rótulo CID, aceita um glifo ilegível no lugar da letra inicial.
-# A saída conserva a leitura literal para localizar os pixels correspondentes.
 _CODIGO = (
     r"(?=[A-Z0-9|().]*[0-9])(?:[A-Z0-9|()][0-9OIL]{2}(?:[0-9OIL]|\.[A-Z0-9]{1,4})?"
     r"|[A-Z0-9][A-Z][0-9][A-Z0-9](?:\.[A-Z0-9]{1,4})?)"
@@ -130,7 +128,6 @@ def extrair_dados_clinicos(texto: str, administrativos: list[tuple[int, int]]):
             limite = fim_clinico.search(texto, inicio)
             fim = limite.start() if limite else len(texto)
             if marcador.groupdict().get("afec"):
-                # O CID imediatamente após a descrição também pertence à cláusula.
                 codigo = _CID_APOS_RELATO.match(texto, fim)
                 if codigo:
                     fim = codigo.end()

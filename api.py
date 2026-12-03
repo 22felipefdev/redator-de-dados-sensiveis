@@ -1,4 +1,4 @@
-"""API HTTP do scanner. O OCR/Presidio continuam exatamente os mesmos."""
+"""API HTTP de análise e censura de documentos."""
 import atexit
 import functools
 import hmac
@@ -72,7 +72,6 @@ if not logger.handlers:
     logger.addHandler(_handler)
 logger.propagate = False
 
-# Em produção não expomos documentação/OpenAPI: superfície de ataque menor.
 producao = os.getenv("AMBIENTE", "").strip().lower() == "producao"
 app = FastAPI(
     title="PrivacyDocs Scanner",
@@ -87,12 +86,7 @@ class CorpoAcimaDoLimite(BaseException):
 
 
 class LimiteCorpoMiddleware:
-    """Rejeita uploads acima do limite antes de qualquer parsing.
-
-    O ``content-length`` é conferido primeiro. Quando ele falta (chunked) ou
-    é inválido, o corpo é contado enquanto chega; se passar do teto, a leitura
-    é interrompida e a resposta 413 sai antes do endpoint ser chamado.
-    """
+    """Rejeita uploads acima do limite antes de qualquer parsing."""
 
     def __init__(self, app):
         self.app = app
@@ -103,7 +97,6 @@ class LimiteCorpoMiddleware:
             return
         cabecalhos = dict(scope.get("headers", ()))
         anunciado = cabecalhos.get(b"content-length")
-        # Mesma margem do proxy: 20 MiB + 1 MiB de overhead do multipart.
         limite = TAMANHO_MAXIMO + 1024 * 1024
         if anunciado:
             try:
@@ -126,8 +119,6 @@ class LimiteCorpoMiddleware:
             if mensagem.get("type") == "http.request":
                 total += len(mensagem.get("body", b""))
                 if total > limite:
-                    # BaseException escapa dos handlers do FastAPI e chega até
-                    # este middleware, que responde antes de qualquer parsing.
                     raise CorpoAcimaDoLimite
             return mensagem
 
@@ -141,10 +132,8 @@ class LimiteCorpoMiddleware:
             await resposta(scope, receive, send)
 
 
-# O middleware de limite fica dentro do CORS: o 413 também leva os headers da web.
 app.add_middleware(LimiteCorpoMiddleware)
 
-# Origens configuráveis: em produção, defina CORS_ORIGINS com o domínio real.
 origens = [
     origem.strip()
     for origem in os.getenv(
@@ -159,10 +148,7 @@ app.add_middleware(
     allow_headers=["*"],
 )
 
-# B3: o middleware é o último adicionado e, portanto, o mais externo. Ele vê
-# também as respostas de erro geradas antes do endpoint (auth, limite, validação).
 ROTAS_AUDITADAS = {"/api/analisar": "analisar", "/api/censurar": "censurar"}
-# B5: só a resposta de censura carrega o id; a análise continua sem cabeçalho novo.
 ROTA_COM_ID_RESPOSTA = "/api/censurar"
 CABECALHO_ID = "X-Correlation-Id"
 
@@ -222,14 +208,13 @@ async def auditoria_da_requisicao(request: Request, call_next):
         registrar(500, "erro")
         raise
     if request.url.path == ROTA_COM_ID_RESPOSTA:
-        # Cabeçalho chega também nas respostas de erro, que o cliente não vê como arquivo.
         resposta.headers[CABECALHO_ID] = id_correlacao
     registrar(resposta.status_code, "negado" if resposta.status_code >= 400 else None)
     return resposta
 
 
 EXTENSOES_ACEITAS = EXTENSOES_TEXTO | EXTENSOES_IMAGEM | {".pdf"}
-TAMANHO_MAXIMO = 20 * 1024 * 1024  # 20 MiB
+TAMANHO_MAXIMO = 20 * 1024 * 1024
 MAX_ITENS_CENSURA = max(1, int(os.getenv("MAX_ITENS_CENSURA", "500")))
 TEMP_TTL_SEGUNDOS = max(3600, int(os.getenv("TEMP_TTL_SEGUNDOS", "86400")))
 LIMPEZA_INTERVALO_SEGUNDOS = max(
@@ -255,7 +240,6 @@ def _limpar_temporarios_antigos() -> None:
             else:
                 filho.unlink()
         except OSError:
-            # Outra requisição pode estar usando o diretório; tentar na próxima.
             continue
 
 
@@ -284,10 +268,8 @@ threading.Thread(
     name="limpeza-temporarios",
     daemon=True,
 ).start()
-# LIFO: o evento é sinalizado antes da limpeza final registrada acima.
 atexit.register(_parar_limpeza.set)
 
-# O tipo da resposta nunca vem do cabeçalho enviado pelo cliente.
 TIPOS_MIME = {
     ".pdf": "application/pdf",
     ".png": "image/png",
@@ -299,7 +281,6 @@ TIPOS_MIME = {
     ".tiff": "image/tiff",
 }
 
-# OCR/PDF são CPU-bound: sem limite, várias requisições competem e ficam todas lentas.
 OCR_CONCORRENCIA = max(1, int(os.getenv("OCR_CONCORRENCIA", "2")))
 FILA_ESPERA = max(0.0, float(os.getenv("FILA_ESPERA", "5")))
 _limite_ocr = threading.BoundedSemaphore(OCR_CONCORRENCIA)
@@ -328,7 +309,6 @@ def _com_prazo(funcao):
     return embrulho
 
 
-# A IA é opt-in: sem isso o gate e os testes dependeriam de rede e de modelo.
 IA_CONTEXTO = os.getenv("IA_CONTEXTO", "0").strip().lower() in {
     "1", "true", "sim", "on", "yes",
 }
@@ -337,7 +317,6 @@ IA_CONTEXTO = os.getenv("IA_CONTEXTO", "0").strip().lower() in {
 MENSAGEM_INVALIDO = "Arquivo inválido ou formato não suportado."
 
 
-# B1: a credencial é injetada pelo proxy no cabeçalho; o navegador nunca a vê.
 def _tokens_autorizados() -> dict[str, set[str]]:
     """Agrupa perfis por token; um mesmo valor pode servir a vários perfis."""
     agrupados: dict[str, set[str]] = {}
@@ -363,7 +342,6 @@ def autenticar(authorization: str | None = Header(default=None)) -> set[str]:
             headers={"WWW-Authenticate": "Bearer"},
         )
 
-    # Compara todos os tokens para não revelar por timing qual deles bateu.
     correspondente = None
     for esperada in tokens:
         if hmac.compare_digest(apresentada, esperada):
@@ -394,18 +372,13 @@ auditar_perfil = exigir_perfil("auditar")
 
 
 def contar_evidencias(evidencias):
-    """Conta grupos com achado e total de candidatos antes da interseção.
-
-    ``len(evidencias)`` devolve sempre 7: é o número de chaves do dicionário,
-    não o que o regex encontrou.
-    """
+    """Conta grupos detectados e candidatos."""
     return (
         sum(1 for valores in evidencias.values() if valores),
         sum(len(valores) for valores in evidencias.values()),
     )
 
 
-# Contrato explícito: nenhum campo novo criado por acidente sai da API.
 class PalavraResponse(BaseModel):
     texto: str
     x: int
@@ -440,13 +413,10 @@ class ItemResponse(BaseModel):
     dado: str
     tipo: str
     risco: str
-    # Rótulo do campo, separado do valor: só `dado` pode ser censurado.
     rotulo: str | None = None
-    # Domínio da DPO: pessoal, sensivel, financeiro ou comportamental.
     dominio: str = "sensivel"
     revisar: bool = False
     original: str | None = None
-    # Campos opcionais preservam o contrato antigo; só itens de contexto os usam.
     origem: str = "deteccao"
     selecionar_por_padrao: bool = True
     inicio: int | None = None
@@ -466,11 +436,8 @@ class AnaliseResponse(BaseModel):
     arquivo: str
     posicoes: PosicoesResponse | None = None
     itens: list[ItemResponse]
-    # Sugestões locais de revisão ficam fora de `itens` e fora do baseline.
     revisar: list[ItemResponse] = Field(default_factory=list)
-    # Perfis e níveis vêm do servidor: o painel não inventa regra de exposição.
     perfis: list[PerfilResponse] = Field(default_factory=list)
-    # P3: o front avisa "sugestões indisponíveis" sem perguntar nada de IA.
     ia_contexto_disponivel: bool = False
 
 
@@ -480,11 +447,7 @@ def _compara_trecho(valor: str) -> str:
 
 
 def spans_confirmados(texto: str, itens: list) -> list[tuple[int, int]]:
-    """Todas as posições dos dados confirmados, incluindo repetidos e CNPJs.
-
-    `re.finditer` cobre dados repetidos; para CNPJ normalizado, varre os
-    padrões escritos e compara a normalizacao com o dado confirmado.
-    """
+    """Todas as posições dos dados confirmados, incluindo repetidos e CNPJs."""
     spans: list[tuple[int, int]] = []
     for item in itens:
         for valor in {item.dado, item.original or ""} - {""}:
@@ -503,17 +466,9 @@ def spans_confirmados(texto: str, itens: list) -> list[tuple[int, int]]:
 
 
 def _itens_contexto(texto: str, confirmados: list) -> list[dict]:
-    """Sugestões da IA: apenas pistas, nunca marcadas por padrão.
-
-    Um trecho que já foi confirmado por regex/Presidio não vira sugestão:
-    evitar duplicata também evite que o cliente marque duas vezes o mesmo dado.
-    """
-    # Importe tardio: com a flag desligada, a API não carrega a biblioteca da IA.
+    """Agrupa as sugestões contextuais para revisão."""
     from ia_contexto import sugerir_dados_sensiveis
 
-    # Todos os spans dos dados confirmados: repeticoes e formas escritas
-    # (CNPJ normalizado). O _localizar so achava a primeira ocorrencia e
-    # deixava repeticoes vazando para o provedor de IA.
     spans = spans_confirmados(texto, confirmados)
 
     ja_confirmados = [
@@ -528,8 +483,6 @@ def _itens_contexto(texto: str, confirmados: list) -> list[dict]:
         texto, spans_confirmados=spans
     ):
         trecho = _compara_trecho(sugestao["trecho"])
-        # Só o mesmo valor (ou o valor com rótulo, ex.: "Telefone (11) ...").
-        # Um nome que aparece dentro do e-mail confirmado NÃO é duplicata.
         if any(
             trecho and (trecho == confirmado or confirmado in trecho)
             for confirmado in ja_confirmados
@@ -548,7 +501,6 @@ def _itens_contexto(texto: str, confirmados: list) -> list[dict]:
                 "inicio": sugestao["inicio"],
                 "fim": sugestao["fim"],
                 "confianca": sugestao["confianca"],
-                # LGPD vem da lei, não do modelo: nada é inventado pela IA.
                 "referencias_lgpd": referencias(sugestao["categoria"]),
             }
         )
@@ -556,25 +508,16 @@ def _itens_contexto(texto: str, confirmados: list) -> list[dict]:
 
 
 def _ia_disponivel() -> bool:
-    """Sugestões de IA ligadas e com chave: só isso o cliente fica sabendo.
-
-    Nunca sai provedor, modelo nem chave — apenas se há sugestões a esperar.
-    """
+    """Verifica se as sugestões de IA estão disponíveis."""
     if not IA_CONTEXTO:
         return False
-    from ia_contexto import chave_api  # import tardio, como em _itens_contexto
+    from ia_contexto import chave_api
 
     return bool(chave_api())
 
 
 def _nome_base_seguro(nome: str, sufixo: str, extensao: str) -> str:
-    """Nome higienizado, sem caminho, controle ou delimitadores de cabeçalho.
-
-    O cliente pode enviar o nome em qualquer plataforma; por isso tanto ``/``
-    quanto ``\\`` são tratados como separador. Sequências percentuais são
-    decodificadas antes da limpeza para que ``%0D%0A`` e ``%22`` não virem
-    quebra de linha ou aspas dentro do cabeçalho.
-    """
+    """Nome higienizado, sem caminho, controle ou delimitadores de cabeçalho."""
     base = unquote(nome or "")
     base = re.split(r"[\\/]", base)[-1]
     base = re.sub(r"[\x00-\x1f\x7f\"';\\]", "", base).strip()
@@ -624,11 +567,7 @@ def consultar_auditoria(
     limite: int = Query(100, ge=1, le=1000),
     _perfis: set[str] = Depends(auditar_perfil),
 ):
-    """B6: consulta da trilha, somente com o perfil auditar.
-
-    A leitura não gera evento próprio: a trilha registra operações sobre
-    documentos, não consultas à própria trilha.
-    """
+    """Consulta a trilha de auditoria."""
     return auditoria.consultar(limite)
 
 
@@ -640,7 +579,6 @@ def analisar(
     _perfis: set[str] = Depends(analisar_perfil),
 ):
     """Recebe o arquivo e devolve os itens confirmados por regex + Presidio."""
-    # nome é só o basename: nunca usamos o caminho enviado pelo cliente.
     nome = Path(arquivo.filename or "").name
     extensao = Path(nome).suffix.lower()
     dados_auditoria = _dados_auditoria(request)
@@ -654,7 +592,6 @@ def analisar(
     if tamanho and tamanho.isdigit() and int(tamanho) > TAMANHO_MAXIMO:
         raise HTTPException(413, "Arquivo maior que o limite de 20 MB.")
 
-    # Lê no máximo o limite + 1 byte: nunca carrega um arquivo gigante na memória.
     conteudo = arquivo.file.read(TAMANHO_MAXIMO + 1)
     if dados_auditoria is not None:
         dados_auditoria["tamanho"] = len(conteudo)
@@ -663,9 +600,6 @@ def analisar(
     if not conteudo or not assinatura_valida(conteudo, extensao):
         raise HTTPException(400, MENSAGEM_INVALIDO)
 
-    # Rotas síncronas rodam em thread pool: limitamos quantas fazem OCR/PDF ao mesmo tempo.
-    # O resultado do OCR contém dado sensível e não pode sobreviver à requisição:
-    # cada upload é lido de novo, sem cache em memória.
     inicio = time.perf_counter()
     if not _limite_ocr.acquire(timeout=FILA_ESPERA):
         raise HTTPException(
@@ -694,7 +628,6 @@ def analisar(
     except (TextoGrandeDemaisError, OrcamentoRasterExcedidoError) as erro:
         raise HTTPException(413, str(erro)) from None
     except Exception:
-        # Detalhes ficam no servidor; o cliente não recebe caminhos nem versões.
         logger.exception("Falha ao extrair texto de extensão %s", extensao)
         raise HTTPException(500, "Não foi possível ler o arquivo.") from None
     finally:
@@ -716,7 +649,6 @@ def analisar(
     relatorio = identificar_dados_sensiveis(
         texto, evidencias, resultados, com_revisar=True
     )
-    # Quantos tipos o regex encontrou e quantos candidatos entraram no pipeline.
     grupos_regex, candidatos_regex = contar_evidencias(evidencias)
     logger.info(
         "deteccao concluida em %.0f ms: "
@@ -750,7 +682,6 @@ def analisar(
             "dominio": dominio_de(item.tipo),
             "revisar": True,
             "original": item.original,
-            # NER e CPF inválido só sugerem: nunca vêm marcados por padrão.
             "selecionar_por_padrao": False,
         }
         for item in relatorio.revisar
@@ -787,11 +718,7 @@ def analisar(
 
 
 def _itens_selecionados(campo: str | None) -> list[dict]:
-    """Lê e valida a escolha do cliente: o que ele marcou para censurar.
-
-    O servidor não aceita nada além de (dado, tipo); a confirmação de que
-    aquele valor é sensível é refeita aqui, no próprio arquivo enviado.
-    """
+    """Valida os itens selecionados para censura."""
     if campo is None:
         raise HTTPException(
             400, "Envie os itens selecionados no campo 'itens'."
@@ -838,12 +765,7 @@ def _itens_selecionados(campo: str | None) -> list[dict]:
 def _itens_para_perfil(
     selecionados: list[dict], niveis: dict[str, str]
 ) -> list[dict]:
-    """Aplica o nível de cada domínio; 'manter' sai da lista de censura.
-
-    O domínio vem do cliente quando ele conhece o tipo; se não vier ou for
-    desconhecido, o servidor classifica pelo tipo. Nível não reconhecido não
-    chega aqui: `validar_niveis` barrou antes.
-    """
+    """Aplica o nível de exposição aos itens."""
     itens = []
     for item in selecionados:
         dominio = item.get("dominio")
@@ -867,20 +789,13 @@ def censurar(
     niveis: str | None = Form(None),
     _perfis: set[str] = Depends(censurar_perfil),
 ):
-    """Censura PDF e imagem só nos itens que o cliente selecionou.
-
-    A escolha vem no campo `itens` (lista JSON de {dado, tipo, dominio});
-    `perfil` e `niveis` definem o que vira visível, mascarado ou removido.
-    Cada item censurado é reconfirmado contra o arquivo antes da alteração.
-    """
+    """Censura PDF e imagem só nos itens que o cliente selecionou."""
     nome = Path(arquivo.filename or "").name
     extensao = Path(nome).suffix.lower()
     dados_auditoria = _dados_auditoria(request)
     if dados_auditoria is not None:
         dados_auditoria["extensao"] = extensao
     if extensao in EXTENSOES_TEXTO:
-        # C8: não existe censura real de texto neste fluxo. Recusar com
-        # mensagem clara é melhor que devolver o original "com aviso".
         raise HTTPException(
             415,
             "Arquivos de texto não são censurados: a censura real só é "
@@ -903,7 +818,6 @@ def censurar(
     solicitados = _itens_selecionados(itens)
     selecionados = _itens_para_perfil(solicitados, niveis_validados)
     if dados_auditoria is not None:
-        # B5: metadados da decisão, sem nenhum valor selecionado pelo cliente.
         dados_auditoria["perfil"] = perfil or ""
         dados_auditoria["itens_solicitados"] = len(solicitados)
         dados_auditoria["itens_censurados"] = len(selecionados)
@@ -922,8 +836,6 @@ def censurar(
         raise HTTPException(400, MENSAGEM_INVALIDO)
 
     if not selecionados:
-        # Perfil manteve todos os itens visíveis. Mesmo assim o PDF sai limpo:
-        # metadados e anexos não são "conteúdo visível" e podem vazar dados.
         sufixo = perfil or "original"
         saida = conteudo
         tipo_mime = TIPOS_MIME.get(extensao, "application/octet-stream")

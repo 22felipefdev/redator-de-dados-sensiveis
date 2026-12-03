@@ -10,9 +10,6 @@ PADRAO_EMAIL_ROTULADO = re.compile(
     r"^[ \t]*(?:e-?mail|correio[ \t]+eletr[oô]nico)(?:[ \t]*[:=][ \t]*|[ \t]+)([^\r\n]{5,80})",
     re.IGNORECASE | re.MULTILINE,
 )
-# O OCR troca '@' por '(D', '(dD', 'D', 'Q', '©', entre outros. O escopo
-# (?-i:...) impede que IGNORECASE transforme qualquer letra em artefato, e o
-# lookbehind evita que a última letra do local seja engolida (xnovaisQD...).
 ARTEFATO_ARROBA = (
     r"[ \t]*(?:\([ \t]*(?:D|a){1,2}[ \t]*\)?"
     r"|(?-i:QD|DQ|[DQd]{1,2})|[©®])[ \t]*"
@@ -23,14 +20,7 @@ PADRAO_EMAIL_RUIDOSO = re.compile(
     + r"([A-Z0-9-]+(?:\.[A-Z0-9-]+)*\.[A-Z]{2,})(?![\w.-])",
     re.IGNORECASE,
 )
-# Quebra física no meio do domínio: o pdfplumber devolve "\n" e, quando o
-# glifo não tem mapeamento, "(cid:10)". Aceita mais de um marcador seguido
-# (linha em branco entre os pedaços). Só reúne quando o resultado é um e-mail
-# completo e a metade esquerda AINDA NÃO era um e-mail válido — isso evita
-# colar um endereço já completo ao ".com" da linha seguinte.
 QUEBRA_LINHA = r"(?:\r?\n|\(cid:10\))(?:[ \t]|\r?\n|\(cid:10\))*"
-# Aqui o '@' legítimo também entra: a quebra pode vir depois dele ou depois de
-# um artefato de OCR, como no e-mail ruidoso já tratado acima.
 SEPARADOR_LOCAL_DOMINIO = (
     r"[ \t]*(?:@|\([ \t]*(?:D|d|a){1,2}[ \t]*\)?"
     r"|(?-i:QD|DQ|[DQd]{1,2})|[©®])[ \t]*"
@@ -39,25 +29,16 @@ PADRAO_EMAIL_QUEBRADO = re.compile(
     r"(?<![\w.+-])(?P<local>[A-Z0-9._%+-]+)(?<![DQd])"
     + SEPARADOR_LOCAL_DOMINIO
     + r"(?P<dominio>[A-Z0-9-]+(?:\.[A-Z0-9-]+)*)"
-    # Em PDFs com colunas, outro campo ("Idade 34") pode ficar entre o
-    # fragmento do domínio e a quebra. O ruído é curto e nunca contém '@'.
     + r"(?:[ \t]+(?P<ruido>[^\n@]{1,40}))?"
     + r"(?P<quebra>" + QUEBRA_LINHA + r")"
     + r"(?P<continuacao>[A-Z0-9-]+(?:\.[A-Z0-9-]+)*\.[A-Z]{2,})(?![\w.-])",
     re.IGNORECASE,
 )
-# Aceita o formato canônico (123.456.789-09), os 11 dígitos colados (OCR que
-# perdeu a pontuação) e grupos separados por espaço, hífen ou ponto em
-# qualquer combinação ("123 456 789 09", "123-456-789-09"). Um separador só
-# por grupo: espaço duplo viraria coluna de tabela. O filtro real de falso
-# positivo é validar_cpf (11 dígitos + dígitos verificadores).
 PADRAO_CPF = re.compile(
     r"(?<![0-9])(?:[0-9]{11}|"
     r"[0-9]{3}[.\- \t][0-9]{3}[.\- \t][0-9]{3}[.\- \t][0-9]{2})"
     r"(?![0-9])"
 )
-# CPF com rótulo cujos dígitos verificadores falharam: serve só como pista de
-# revisão. Sem rótulo, qualquer protocolo de 11 dígitos viraria "CPF inválido".
 PADRAO_CPF_INVALIDO = re.compile(
     r"\b(?:cpf|cadastro[ \t]+de[ \t]+pessoa[ \t]+f[íi]sica|contribuinte)\b"
     r"[ \t]*[:#=\-]?[ \t]*(?:\r?\n[ \t]*)?"
@@ -75,17 +56,8 @@ PADRAO_CNPJ = re.compile(
 PADRAO_RG = re.compile(
     r"(?im)\b(?:rg|registro[ \t]+geral|identidade|n[º°o.]?[ \t]*registro)\b"
     r"[ \t]*(?:n[º°o.]?[ \t]*)?[:#\-]?[ \t]*(?:\r?\n[ \t]*)?"
-    # O valor aceita espaço entre grupos ("91 214 125 4"). Sem o lookahead que
-    # exige um dígito em até 20 caracteres, o rótulo capturaria nomes inteiros
-    # ("identidade: Maria da Silva"), que antes paravam no primeiro espaço.
     r"((?=[A-Z0-9./\- ]{0,19}\d)[A-Z0-9][A-Z0-9./\- ]{4,19})(?![A-Z0-9])"
 )
-# --- P2: telefone com DDD --------------------------------------------------
-# Duas entradas para o mesmo literal. Com rótulo ("Telefone: 11912345678") o
-# número pode vir colado; sem rótulo o formato precisa estar visível (DDD
-# entre parênteses, ou separado e com o número partido no meio), senão 11
-# dígitos casariam com um CPF. O +55 fica dentro do valor para a regex e o
-# Presidio enxergarem o mesmo literal. DDD sem zero: não existe DDD 10, 20...
 PADRAO_TELEFONE = re.compile(
     r"(?<![0-9])(?:"
     r"\b(?:telefone|celular|f[oô]ne|whatsapp|tel)\b[ \t.]*[:#=\-]?[ \t]*"
@@ -99,18 +71,12 @@ PADRAO_TELEFONE = re.compile(
     r")(?![0-9])",
     re.IGNORECASE,
 )
-# Só com rótulo: data solta é a data de um documento/cadastro e viraria
-# fábrica de falso positivo. Ano com 4 dígitos — "12/03/85" é ambíguo.
 PADRAO_NASCIMENTO = re.compile(
     r"\b(?:dt[.\t ]*)?(?:data[ \t]+)?(?:de[ \t]+)?"
     r"(?:nasc(?:imento)?|dn)\b[ \t.]*[:#=\-]?[ \t]*(?:\r?\n[ \t]*)?"
     r"(?P<data>[0-9]{1,2}[/-][0-9]{1,2}[/-][0-9]{4})",
     re.IGNORECASE,
 )
-# --- P2: dados bancários (sempre com rótulo) -------------------------------
-# Agência e conta sozinhas têm formato fraco; o rótulo separa de protocolo
-# e versão. PIX cobre chave aleatória (UUID/EVP) e numérica — chave que é
-# CPF ou e-mail já é detectada pelos tipos existentes.
 PADRAO_AGENCIA = re.compile(
     r"\bag[êe]ncia\b[ \t]*[:#=\-]?[ \t]*(?P<valor>[0-9]{3,5}(?:-[0-9])?)",
     re.IGNORECASE,
@@ -127,9 +93,6 @@ PADRAO_PIX = re.compile(
     r"|[A-Za-z0-9]{32}|[0-9]{10,13})",
     re.IGNORECASE,
 )
-# Documentos adicionais. Todos exigem rótulo explícito, exceto o CEP já
-# hifenizado (00000-000), cuja forma é inequívoca. Sem isso, números de
-# protocolo e tabelas virariam documento só por terem 8 ou 11 dígitos.
 PADRAO_CEP = re.compile(
     r"(?<![0-9])(?:"
     r"\b(?:cep|c[óo]digo[ \t]+de[ \t]+endere[çc]amento[ \t]+postal)\b"
@@ -231,7 +194,6 @@ def validar_cnpj(valor: str) -> bool:
 def validar_cpf(valor: str) -> bool:
     cpf = normalizar_digitos(valor)
 
-    # caso seja diferente de 11 digitos ou sequencias repetidas
     if len(cpf) != 11 or cpf == cpf[0] * 11:
         return False
     for tamanho in (9, 10):
@@ -250,9 +212,6 @@ def validar_cpf(valor: str) -> bool:
 def validar_luhn(numeros: str) -> bool:
     digitos = normalizar_digitos(numeros)
 
-    # O corpus tem cartões de 12 dígitos, então não dá para subir o mínimo.
-    # Telefones com DDD (ex.: '+55 67 1607-3375') também passam no Luhn: quem
-    # resolve esse caso é o filtro de rótulo no presidio_detector.py.
     if not 12 <= len(digitos) <= 19 or len(set(digitos)) == 1:
         return False
     soma = 0
@@ -268,12 +227,7 @@ def validar_luhn(numeros: str) -> bool:
 
 
 def validar_telefone(valor: str) -> bool:
-    """DDD válido, 10-11 dígitos (12-13 com +55) e sem sequência repetida.
-
-    Com 11 dígitos o 3º é sempre 9 (celular). Nos de 10 o padrão real varia
-    (fixo 2-5, móvel antigo 6-9 e amostras sintéticas fora disso), então não
-    é cobrado aqui: a estrutura DDD + tamanho já carrega a precisão.
-    """
+    """DDD válido, 10-11 dígitos (12-13 com +55) e sem sequência repetida."""
     digitos = normalizar_digitos(valor)
     if len(digitos) in (12, 13) and digitos.startswith("55"):
         digitos = digitos[2:]
@@ -333,8 +287,6 @@ def validar_titulo(valor: str) -> bool:
 
 
 def validar_pis_nis(valor: str) -> bool:
-    # A checagem estrutural basta: o rótulo já evita confundir com protocolo,
-    # e um dígito verificador corrompido pelo OCR não pode virar falso negativo.
     digitos = normalizar_digitos(valor)
     return len(digitos) == 11 and len(set(digitos)) > 1
 
@@ -358,12 +310,7 @@ def extrair_emails_provaveis(texto: str) -> list[dict]:
     return achados
 
 def extrair_rgs_rotulados(texto: str) -> list[str]:
-    """RG com rótulo e no mínimo 4 dígitos.
-
-    O espaço no valor do padrão aceita "91 214 125 4", mas também pegaria
-    rótulos seguidos de texto ("identidade: 2 via"). RG real tem no mínimo
-    4 dígitos; "2 via" tem 1 e cai aqui.
-    """
+    """RG com rótulo e no mínimo 4 dígitos."""
     candidatos = (
         rg for rg in PADRAO_RG.findall(texto)
         if sum(c.isdigit() for c in rg) >= 4
@@ -416,12 +363,7 @@ def extrair_emails_reparados(texto: str) -> list[dict]:
 
 
 def extrair_emails_quebrados(texto: str) -> list[dict]:
-    """Reúne e-mails partidos em duas linhas, preservando os pedaços brutos.
-
-    'valor' é o endereço completo (usado na confirmação e na escolha).
-    'original' são só as partes do e-mail, com a quebra original: o ruído de
-    outra coluna entre elas fica de fora para não censurar campo alheio.
-    """
+    """Reúne e-mails partidos em duas linhas, preservando os pedaços brutos."""
     achados = []
     for m in PADRAO_EMAIL_QUEBRADO.finditer(texto):
         local = m.group("local")

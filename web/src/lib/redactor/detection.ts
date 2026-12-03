@@ -1,7 +1,5 @@
 import type { Caixa, Dado, Dominio, ItemApi, PaginaVisivel, Trecho } from './types';
 
-// Comparação tolerante a pontuação, espaços e acentos: o backend devolve o
-// valor normalizado, enquanto o PDF/OCR traz o texto como está no documento.
 function normalizar(texto: string): string {
     return texto
         .normalize('NFD')
@@ -10,8 +8,6 @@ function normalizar(texto: string): string {
         .replace(/[^a-z0-9@]/g, '');
 }
 
-// Confusões típicas de OCR em campos numéricos. Esta tabela serve apenas para
-// localizar no documento um valor que a API já confirmou — nunca inventa dado.
 const CONFUSOES_DIGITO: Record<string, string> = {
     o: '0',
     q: '0',
@@ -34,7 +30,6 @@ const TIPOS_NUMERICOS = new Set([
     'Telefone',
     'CEP',
     'Número de ofício',
-    // P2: a assinatura de dígitos só localiza valores já confirmados pela API.
     'Agência bancária',
     'Conta bancária',
     'Chave PIX',
@@ -69,9 +64,6 @@ interface IndicePagina {
     mapaDigitos: number[];
 }
 
-// Junta os trechos da página num texto só e guarda, para cada caractere
-// normalizado, a posição original. Assim um dado quebrado em vários trechos
-// ("123.456" + ".789-09") ainda é encontrado e mapeado de volta às caixas.
 export function indexarPagina(pagina: number, trechos: Trecho[]): IndicePagina {
     let texto = '';
     const inicios: number[] = [];
@@ -102,8 +94,6 @@ export function indexarPagina(pagina: number, trechos: Trecho[]): IndicePagina {
 
 let medidor: CanvasRenderingContext2D | null | undefined;
 
-// Estima onde o trecho começa/termina na linha medindo o texto em fonte sem
-// serifa — bem mais fiel que contar caracteres em fontes proporcionais.
 function fracaoDaLargura(texto: string, posicao: number): number {
     if (medidor === undefined) {
         medidor = typeof document === 'undefined' ? null : document.createElement('canvas').getContext('2d');
@@ -131,8 +121,6 @@ function caixasDoIntervalo(indice: IndicePagina, inicio: number, fim: number): C
             fracaoFim = 1;
         }
 
-        // A fonte real pode diferir da usada na medição: sobra margem para não
-        // deixar nenhum caractere exposto.
         const folgaX = trecho.altura * 0.4;
         const folgaY = trecho.altura * 0.22;
         caixas.push({
@@ -158,8 +146,6 @@ function caixasUnicas(caixas: Caixa[]): Caixa[] {
         unicas.push(caixa);
     }
 
-    // Palavras de uma mesma frase chegam como caixas separadas; fundi-las
-    // forma um destaque contínuo e evita contar "4 áreas" para 1 trecho.
     const ordenadas = [...unicas].sort(
         (a, b) => a.pagina - b.pagina || a.y - b.y || a.x - b.x,
     );
@@ -195,9 +181,6 @@ function caixasUnicas(caixas: Caixa[]): Caixa[] {
     return mescladas;
 }
 
-// Quando o OCR troca um dígito por letra parecida (5→S, 0→O...), a busca
-// normalizada não encontra a segunda ocorrência. A assinatura de dígitos localiza
-// o valor já confirmado pela API; nenhum caractere é criado ou corrigido.
 function buscarPorDigitos(indice: IndicePagina, alvo: string): Caixa[] {
     const assinatura = assinaturaDigitos(alvo).assinatura;
     if (assinatura.length < 6) return [];
@@ -207,8 +190,6 @@ function buscarPorDigitos(indice: IndicePagina, alvo: string): Caixa[] {
     while (posicao >= 0) {
         const inicio = indice.mapaDigitos[posicao];
         const fim = indice.mapaDigitos[posicao + assinatura.length - 1] + 1;
-        // A borda precisa ser avaliada no texto original: na assinatura os
-        // espaços desaparecem e números vizinhos pareceriam colados.
         const anterior = inicio > 0 ? indice.texto[inicio - 1] : '';
         const posterior = indice.texto[fim] ?? '';
         if (!/[0-9a-z]/i.test(anterior) && !/[0-9a-z]/i.test(posterior)) {
@@ -219,8 +200,6 @@ function buscarPorDigitos(indice: IndicePagina, alvo: string): Caixa[] {
     return caixas;
 }
 
-// O índice normalizado remove espaços e pontuação; sem conferir as bordas no
-// texto original, "PE" casaria dentro de "peso" e "20" dentro de "2024".
 function bordaDeValor(
     indice: IndicePagina,
     inicio: number,
@@ -233,15 +212,10 @@ function bordaDeValor(
     const letras = (alvo.match(/[a-z]/gi) ?? []).length;
 
     if (letras > 0) {
-        // Um valor com letras termina em fronteira de palavra. "20" pode ser
-        // seguido da unidade ("20kg"), mas "PE" não pode virar o "pe" de "peso".
         if (/[\p{L}\p{N}]/u.test(antes) || /[\p{L}\p{N}]/u.test(depois)) {
             return false;
         }
-        // Valor de uma palavra não pode atravessar espaços ("pe so").
         if (!/\s/.test(alvo) && /\s/.test(original)) return false;
-        // Siglas/valores de 1 ou 2 letras (PE, SP, O+) são ambíguos: só valem
-        // na forma exata, nunca como pedaço de outra palavra.
         if (letras < 3) {
             if (alvo !== alvo.toUpperCase()) return false;
             if (original !== alvo) return false;
@@ -249,15 +223,12 @@ function bordaDeValor(
         return true;
     }
 
-    // Valor numérico: pode ter unidade colada ("20kg"), mas nem outro dígito
-    // antes nem depois — "20" não pode casar dentro de "2024" ou "120".
     if (/\d/.test(antes)) return false;
     return !/\d/.test(depois);
 }
 
 function buscar(indice: IndicePagina, alvo: string, categoria?: string): Caixa[] {
     const alvoNormalizado = normalizar(alvo);
-    // Valores válidos de formulário podem ter apenas 2 caracteres (20, SP, O+).
     if (alvoNormalizado.length < 2) return [];
 
     const encontradas: Caixa[] = [];
@@ -275,13 +246,10 @@ function buscar(indice: IndicePagina, alvo: string, categoria?: string): Caixa[]
     return caixasUnicas([...encontradas, ...buscarPorDigitos(indice, alvo)]);
 }
 
-// A origem "contexto" vem da IA: nunca entra marcada por padrão.
 function origemDoItem(item: ItemApi): Dado['origem'] {
     return item.origem === 'contexto' ? 'contexto' : 'api';
 }
 
-// Servidor sem o campo novo (ou detecção local) cai em sensível: melhor
-// mostrar no grupo mais restritivo do que deixar o dado sem classificação.
 function dominioDoItem(item: ItemApi): Dominio {
     return item.dominio ?? 'sensivel';
 }
@@ -321,9 +289,6 @@ export function detectarComApi(itens: ItemApi[], indices: IndicePagina[], pagina
             });
             return comunDoItem(item, `api-${i}`, caixas, caixas[0]?.pagina ?? 0);
         }
-        // Um e-mail partido pode ter outro campo entre os pedaços ("Idade 34").
-        // Buscar cada parte separadamente evita marcar só metade do valor; as
-        // partes vêm de `original`, que o servidor já limitou ao dado real.
         const candidatos = [item.original, item.dado]
             .filter((valor): valor is string => Boolean(valor))
             .flatMap((valor) => valor.split(/\r?\n|\(cid:10\)/))
@@ -331,8 +296,6 @@ export function detectarComApi(itens: ItemApi[], indices: IndicePagina[], pagina
         const caixas: Caixa[] = [];
         for (const indice of indices) {
             for (const candidato of candidatos) {
-                // `original` e `dado` podem capturar ocorrências diferentes: não
-                // parar no primeiro que der match evita perder uma repetição.
                 caixas.push(...buscar(indice, candidato, item.tipo));
             }
         }
@@ -341,8 +304,6 @@ export function detectarComApi(itens: ItemApi[], indices: IndicePagina[], pagina
     });
 }
 
-// Arquivos de texto só sinalizam: não há como aplicar tarjas sem reconstruir o
-// conteúdo, então o original volta intacto e a decisão fica com o cliente.
 export function itensParaTexto(itens: ItemApi[]): Dado[] {
     return itens.map((item, i) => comunDoItem(item, `texto-${i}`, [], 0));
 }
@@ -376,8 +337,6 @@ const PADROES: { categoria: string; regex: RegExp; validar?: (valor: string) => 
     { categoria: 'CEP', regex: /\b\d{5}-\d{3}\b/g },
 ];
 
-// Usado quando a API Python não está disponível: cobre os formatos brasileiros
-// mais comuns direto no texto do PDF.
 export function detectarLocalmente(indices: IndicePagina[]): Dado[] {
     const agrupados = new Map<string, Dado>();
 

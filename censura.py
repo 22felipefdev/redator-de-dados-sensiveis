@@ -28,12 +28,8 @@ from regex_parser import QUEBRA_LINHA, extrair_evidencias
 from saude import codigos_cid, intervalos_administrativos
 
 
-# Margem do retângulo preto (~2 pt), equivalente à anterior de 4 px a 144 DPI.
 MARGEM_PX = round(2 * RESOLUCAO_DPI / 72)
-# "mascarar" mantém visível só o fim da última palavra do dado.
 FRACAO_VISIVEL = 0.25
-# Rótulo escrito dentro da tarja quando o dado foi removido por completo.
-# Tamanho fixo: garante que o OCR consiga ler o rótulo em qualquer documento.
 ESPACO_ROTULO = 2
 TAMANHO_ROTULO = 18
 
@@ -108,13 +104,7 @@ def _confirmar_selecao_com_rotulo(
 def _alvos_selecionados(
     texto: str, itens: list[dict]
 ) -> tuple[list[set[str]], set[str], list[str], list[str]]:
-    """Converte a escolha do cliente em alvos de censura.
-
-    Item confirmado por regex/Presidio entra com todos os formatos do valor.
-    Sugestão da IA (não confirmada) só entra se o literal existir no texto:
-    quem revisou e marcou foi o cliente. Se não se encaixa em nenhum dos
-    dois casos, a censura falha fechada antes de alterar o arquivo.
-    """
+    """Converte a escolha do cliente em alvos de censura."""
     relatorio = identificar_dados_sensiveis(
         texto, extrair_evidencias(texto), analisar_texto(texto)
     )
@@ -196,12 +186,7 @@ def _palavras_ocr(imagem: Image.Image) -> list[dict]:
 
 
 def _sobrou(texto_final: str, alvos: list[set[str]], literais: set[str]) -> bool:
-    """A escolha do cliente ainda aparece no texto final?
-
-    Literais da IA valem por presença normalizada. Confirmados são
-    re-detectados e comparados por igualdade: presença pura casaria os
-    dígitos de uma agência dentro de qualquer número maior.
-    """
+    """Verifica se o alvo ainda aparece na saída."""
     normalizado = _normalizar(texto_final)
     if any(literal and literal in normalizado for literal in literais):
         return True
@@ -258,12 +243,7 @@ def _linhas_das_palavras(palavras: list[dict]) -> str:
 
 
 def _ocorrencias(texto: str, alternativas) -> int:
-    """Maior número de ocorrências completas de uma variante do alvo.
-
-    Linhas são contadas separadamente: um trecho partido só conta quando todos
-    os segmentos aparecem. Variantes do mesmo valor nunca são somadas, para
-    que a forma crua e a formatada não infligem a exigência de caixas.
-    """
+    """Maior número de ocorrências completas de uma variante do alvo."""
     linhas = []
     for linha in re.split(QUEBRA_LINHA, texto):
         separado = separar_rotulo(linha)
@@ -322,7 +302,6 @@ def _intervalos_de_linha(palavras: list[str], trecho: str):
     if not normalizado:
         return
 
-    # Um sinal final pode fazer parte do valor, como em A+ ou O-.
     sinal = trecho[-1] if trecho[-1] in "+-" else ""
     normalizadas = [_normalizar(palavra) for palavra in palavras]
     for inicio, primeira in enumerate(normalizadas):
@@ -362,12 +341,7 @@ def _caixas_de_linha(
 def _caixas_correspondentes(
     palavras: list[dict], alvo: str
 ) -> list[tuple[int, int, int, int]]:
-    """Localiza um alvo, inclusive quando a quebra o partiu em duas linhas.
-
-    Cada segmento precisa ser encontrado. Se faltar algum, o alvo inteiro é
-    considerado não localizado e a censura falha fechada, em vez de deixar
-    metade do dado visível no arquivo.
-    """
+    """Localiza um alvo, inclusive quando a quebra o partiu em duas linhas."""
     segmentos = [
         parte for parte in re.split(QUEBRA_LINHA, alvo) if parte.strip()
     ]
@@ -420,7 +394,6 @@ def localizar_achado(item: dict, posicoes_paginas: dict) -> list[dict]:
     return sorted(caixas, key=lambda caixa: (caixa["pagina"], caixa["y"], caixa["x"]))
 
 
-# Rótulos genéricos: nunca nomeiam a condição ou o produto encontrados.
 _ROTULOS_TIPO = {
     "CPF": "aqui havia um CPF",
     "CNPJ": "aqui havia um CNPJ",
@@ -479,7 +452,7 @@ def _fonte_rotulo(tamanho: int):
 def _caixa_texto(desenho, texto: str, fonte) -> tuple[int, int, tuple[int, ...]]:
     try:
         bbox = desenho.textbbox((0, 0), texto, font=fonte)
-    except AttributeError:  # Pillow antigo
+    except AttributeError:
         largura, altura = desenho.textsize(texto, font=fonte)
         bbox = (0, 0, largura, altura)
     return bbox[2] - bbox[0], bbox[3] - bbox[1], bbox
@@ -519,10 +492,8 @@ def _escrever_rotulo(
     if any(_caixa_texto(desenho, linha, fonte)[0] > largura for linha in linhas):
         return
 
-    # O espaçamento entre linhas evita que ascendentes e descendentes se toquem.
     altura_linha = round(_caixa_texto(desenho, "Ag", fonte)[1] * 1.3)
     altura_texto = altura_linha * len(linhas)
-    # A tarja cresce só o necessário para todas as linhas ficarem legíveis.
     extra = max(0, (altura_texto + 2 * ESPACO_ROTULO - (baixo - topo)) // 2)
     desenho.rectangle(
         (
@@ -563,7 +534,6 @@ def _cobrir_caixa(
                 fill="black",
             )
             return
-    # Nível desconhecido também cai na remoção completa (fail-safe).
     desenho.rectangle(
         (
             esquerda - margem,
@@ -582,10 +552,7 @@ def _cobrir_grupo(
     margem: int,
     tipo: str = "",
 ) -> None:
-    """Em 'mascarar', só a última caixa guarda a direita visível.
-
-    Na remoção completa, a maior caixa recebe o rótulo do tipo de dado.
-    """
+    """Aplica a tarja ao grupo de caixas."""
     if not caixas:
         return
     if modo == "mascarar":
@@ -643,7 +610,6 @@ def _remover_chaves(dicionario, chaves: tuple[str, ...]) -> None:
             del dicionario[chave]
 
 
-# Chaves que só existem para carregar arquivo associado ao documento.
 _CHAVES_ANEXO = ("/AF", "/Names", "/EmbeddedFiles")
 _TIPOS_ANEXO = (pikepdf.Name("/Filespec"), pikepdf.Name("/EmbeddedFile"))
 
@@ -656,12 +622,7 @@ def _e_arquivo_associado(objeto) -> bool:
 
 
 def _remover_anexos(objeto, visitados: set[tuple[int, int]]) -> None:
-    """Varre o grafo de objetos removendo anexo e toda referência a ele.
-
-    Catálogo, páginas e qualquer objeto alcançável passam por aqui; ciclo
-    é cortado por `visitados`. O que ficar sem referência não é gravado
-    pelo pikepdf na saída.
-    """
+    """Varre o grafo de objetos removendo anexo e toda referência a ele."""
     if isinstance(objeto, pikepdf.Array):
         for indice in range(len(objeto) - 1, -1, -1):
             item = objeto[indice]
@@ -689,11 +650,7 @@ def _remover_anexos(objeto, visitados: set[tuple[int, int]]) -> None:
 
 
 def _exigir_sem_anexo(conteudo: bytes) -> None:
-    """Pós-verificação: saída com arquivo associado não é devolvida.
-
-    Reabre o arquivo gravado e anda pelo grafo a partir do catálogo;qualquer `/AF`, árvore de nomes de anexos, filespec ou fluxo `EF`
-    alcançável barra a entrega com falha fechada.
-    """
+    """Verifica a ausência de anexos na saída."""
     with pikepdf.open(io.BytesIO(conteudo)) as pdf:
         achados: list[str] = []
         visitados: set[tuple[int, int]] = set()
@@ -728,25 +685,18 @@ def _exigir_sem_anexo(conteudo: bytes) -> None:
 
 
 def _limpar_pdf(saida: pikepdf.Pdf) -> None:
-    """Remove objetos que podem guardar dados fora do conteúdo visível.
-
-    Vale para o documento inteiro e para cada página copiada sem alvo:
-    metadata, XMP, anexos/nomes, anotações, formulários e ações automáticas.
-    Anexos associados (`/AF`, filespecs, fluxos embutidos) são varridos
-    recursivamente no grafo inteiro. Páginas rasterizadas já nascem vazias
-    em `_inserir_raster`.
-    """
+    """Remove objetos que podem guardar dados fora do conteúdo visível."""
     for chave in list(saida.docinfo.keys()):
         del saida.docinfo[chave]
     _remover_chaves(
         saida.Root,
         (
-            "/Names",         # anexos e JavaScript embutido
-            "/AcroForm",      # campos de formulário, inclusive ocultos
+            "/Names",
+            "/AcroForm",
             "/OpenAction",
             "/AA",
-            "/Outlines",      # títulos de marcadores podem conter dados
-            "/Metadata",      # XMP
+            "/Outlines",
+            "/Metadata",
             "/Dests",
             "/JavaScript",
         ),
@@ -776,12 +726,7 @@ def limpar_pdf(conteudo: bytes) -> bytes:
 
 
 def _inserir_raster(saida: pikepdf.Pdf, imagem: Image.Image) -> None:
-    """Cria a página em branco no tamanho renderizado e embute a imagem.
-
-    As amostras entram cruas com FlateDecode: PNG não é formato suportado
-    dentro de PDF. A página nasce aqui, sem metadados, anexos ou objetos
-    reaproveitados do arquivo original.
-    """
+    """Cria a página em branco no tamanho renderizado e embute a imagem."""
     largura = imagem.width * 72 / RESOLUCAO_DPI
     altura = imagem.height * 72 / RESOLUCAO_DPI
     stream = saida.make_stream(zlib.compress(imagem.tobytes()))
@@ -801,12 +746,7 @@ def _inserir_raster(saida: pikepdf.Pdf, imagem: Image.Image) -> None:
 
 
 def censurar_pdf(conteudo: bytes, texto: str, itens: list[dict], *, posicoes_paginas=None) -> bytes:
-    """Censura o PDF rasterizando só as páginas com item selecionado.
-
-    Página sem item selecionado é copiada preservando o texto. A saída é
-    montada do zero com pikepdf. O texto nativo entra como caixa e evidência
-    apenas com `PDF_TEXTO_NATIVO=1`; por padrão a página é provada pelo OCR.
-    """
+    """Censura o PDF rasterizando só as páginas com item selecionado."""
     nativo_permitido = texto_nativo_permitido()
     alvos, literais, modos, tipos = _alvos_selecionados(texto, itens)
     if not alvos:
@@ -822,16 +762,12 @@ def censurar_pdf(conteudo: bytes, texto: str, itens: list[dict], *, posicoes_pag
     ):
         encontrados = [False] * len(alvos)
         textos_verificacao = []
-        # Mesmo orçamento de extrair_texto: rejeita com geometria só, antes
-        # de rasterizar/OCR qualquer página desta via também.
         conferir_orcamento_rasterizacao(origem_pdf.pages)
 
         for indice, pagina in enumerate(origem_pdf.pages):
             verificar_prazo()
             verificar_tamanho_pagina(pagina, indice + 1)
             imagem = rasterizar_pagina(pagina).convert("RGB")
-            # C1: sem opt-in, a página é tratada como imagem e o nativo não
-            # entra nem como caixa, nem como fonte de verificação.
             texto_nativo = (pagina.extract_text() or "") if nativo_permitido else ""
             palavras_nativas = _palavras_nativas(pagina) if nativo_permitido else []
             palavras_ocr = _palavras_ocr(imagem)
@@ -848,9 +784,6 @@ def censurar_pdf(conteudo: bytes, texto: str, itens: list[dict], *, posicoes_pag
                     encontrados[numero] = True
                     pagina_marcada = True
 
-            # O texto extraído, o nativo e as palavras do OCR são fontes
-            # independentes: se alguma vir mais ocorrências do que caixas,
-            # a página copiada estaria deixando dado intacto na saída.
             _exigir_ocorrencias_com_caixa(
                 indice + 1,
                 [
@@ -863,11 +796,6 @@ def censurar_pdf(conteudo: bytes, texto: str, itens: list[dict], *, posicoes_pag
             )
 
             if not pagina_marcada:
-                # Página sem alvo: cópia direta, com o texto original intacto.
-                # O texto nativo é exato, mas páginas escaneadas só são provadas
-                # pelo OCR. Sem nenhuma palavra lida numa página com tinta, não há
-                # como afirmar que ela está limpa: falha fechada, sem devolver
-                # o arquivo.
                 if (
                     pagina.images
                     and not palavras_ocr
@@ -909,8 +837,6 @@ def censurar_pdf(conteudo: bytes, texto: str, itens: list[dict], *, posicoes_pag
             raise CensuraNaoVerificadaError(
                 "Um item selecionado não pôde ser localizado no PDF."
             )
-        # Cada página de saída é verificada isoladamente. Um alvo que sobrou
-        # em qualquer página barra o arquivo inteiro e nomeia a página.
         for numero, texto_verificado in enumerate(textos_verificacao, start=1):
             if _sobrou(texto_verificado, alvos, literais):
                 raise CensuraNaoVerificadaError(

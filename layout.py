@@ -126,8 +126,6 @@ def separar_colunas(linhas):
             candidatos[v] for v in range(indice - 2, indice + 3)
             if v != indice and v in candidatos
         )
-        # O alinhamento com um campo identificado distingue formulário de
-        # colunas de prosa ou tabelas que trazem dados dos dois lados.
         alinhado = any(
             abs(esquerda - x_esquerda) <= altura / 2
             and abs(direita - x_direita) <= altura / 2

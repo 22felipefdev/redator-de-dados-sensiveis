@@ -1,15 +1,4 @@
-"""Baseline de avaliação do scanner.
-
-Pode ser executado de qualquer diretório:
-
-    python eval/baseline.py
-    python eval/baseline.py --diagnostico            # detalha perdas e FPs
-    python eval/baseline.py -d --tipo EMAIL          # filtra o diagnóstico
-
-O corpus fica em eval/corpus. Para cada imagem (png/jpg/jpeg) deve existir um
-JSON de verdade com o mesmo nome/base. O texto do OCR é cacheado com um sufixo
-que contém o hash de ocr.py: se o pré-processamento mudar, o cache é refeito.
-"""
+"""Baseline de avaliação do scanner."""
 import sys
 from pathlib import Path
 
@@ -40,7 +29,6 @@ CHAVE_REGEX = {"CPF": "cpfs_validos", "CNPJ": "cnpjs_validos",
                "EMAIL": "emails", "RG": "rgs_rotulados"}
 ENT_PRESIDIO = {"BR_CPF": "CPF", "BR_CNPJ": "CNPJ", "BR_CARTAO": "CARTAO",
                 "EMAIL_ADDRESS": "EMAIL", "BR_RG": "RG"}
-# O detector usa nomes amigáveis; o baseline trabalha com os rótulos do corpus.
 TIPO_PARA_BASE = {
     "CPF": "CPF", "CNPJ": "CNPJ", "Cartão de crédito": "CARTAO",
     "RG": "RG", "E-mail": "EMAIL",
@@ -80,12 +68,7 @@ def ler_texto(img: Path) -> str:
 
 
 def blocos(texto: str) -> list[str]:
-    """Quebra o OCR em blocos para não colar dígitos de linhas/colunas distintas.
-
-    A quebra em 2+ espaços preserva números que o OCR escreveu dígito a dígito
-    ('1 1 4 4 ...'), mas impede que o cabeçalho '[Página 1]' ou outra coluna
-    entre no mesmo bloco.
-    """
+    """Quebra o OCR em blocos para não colar dígitos de linhas/colunas distintas."""
     return [
         bloco
         for linha in texto.splitlines()
@@ -147,12 +130,7 @@ def previstos_presidio(texto: str, resultados=None) -> tuple[set, dict]:
 
 
 def previstos_sistema(texto: str, evidencias=None, resultados=None) -> set:
-    """Devolve o que a API realmente reportaria, sem regras próprias.
-
-    Antes o baseline recompunha a interseção regex/Presidio e podia aceitar um
-    item que o detector descarta (ex.: o mesmo CPF rotulado também como RG).
-    Usar identificar_dados_sensiveis() mantém o gate e a API em sincronia.
-    """
+    """Devolve o que a API realmente reportaria, sem regras próprias."""
     if evidencias is None:
         evidencias = extrair_evidencias(texto)
     if resultados is None:
@@ -162,7 +140,7 @@ def previstos_sistema(texto: str, evidencias=None, resultados=None) -> set:
     achados = set()
     for item in relatorio.itens:
         tipo = TIPO_PARA_BASE.get(item.tipo)
-        if tipo is None:  # número de ofício não entra nas métricas do corpus
+        if tipo is None:
             continue
         achados.add((tipo, NORM[tipo](item.dado)))
     return achados
@@ -170,12 +148,7 @@ def previstos_sistema(texto: str, evidencias=None, resultados=None) -> set:
 
 def linhas_relevantes(texto: str, tipo: str, alvo: str,
                       limite: int = 2) -> list[tuple[int, int, str]]:
-    """Linhas do OCR com maior sobreposição com o valor normalizado.
-
-    É uma heurística de localização, não uma prova: mostra onde procurar no
-    texto OCR. Quando não há sobreposição razoável, usa as linhas com rótulo
-    do tipo (cpf, cnpj, e-mail, ...).
-    """
+    """Linhas do OCR com maior sobreposição com o valor normalizado."""
     pontuados = []
     for numero, linha in enumerate(texto.splitlines(), start=1):
         bruta = linha.strip()

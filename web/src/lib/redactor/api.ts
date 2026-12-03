@@ -2,11 +2,7 @@ import type { Dominio, Nivel, RespostaApi } from './types';
 
 const STATUS_INDISPONIVEL = [404, 502, 504];
 
-/**
- * Chama a API Python. Retorna null quando ela não está acessível para o app
- * cair na detecção local. `aoAvisar` avisa depois de 12 s que a IA está lenta;
- * o abort em 90 s protege a página de ficar presa.
- */
+/** Envia um arquivo para análise. */
 export async function analisarNaApi(
     arquivo: File,
     aoAvisar?: () => void,
@@ -25,7 +21,6 @@ export async function analisarNaApi(
             signal: controlador.signal,
         });
 
-        // O 413 do proxy vem em HTML; o da API traz o motivo em JSON.
         if (resposta.status === 413) {
             const corpo = (await resposta.json().catch(() => null)) as { detail?: string } | null;
             throw new Error(corpo?.detail ?? 'Arquivo maior que o limite de 20 MB.');
@@ -43,7 +38,6 @@ export async function analisarNaApi(
         if (erro instanceof DOMException && erro.name === 'AbortError') {
             throw new DOMException('O servidor demorou mais que o esperado.', 'AbortError');
         }
-        // Sem rede, ainda é possível detectar padrões no navegador.
         if (erro instanceof TypeError) return null;
         throw erro;
     } finally {
@@ -52,18 +46,13 @@ export async function analisarNaApi(
     }
 }
 
-/** Item escolhido pelo cliente: o servidor reconfirma o dado no arquivo. */
 interface ItemEscolhido {
     dado: string;
     tipo: string;
     dominio?: Dominio;
 }
 
-/**
- * Envia o arquivo e a escolha do cliente para censura no servidor.
- * Não há fallback local: se a API não responder, o chamador avisa e não gera
- * um arquivo que ainda conteria os dados originais.
- */
+/** Envia os itens selecionados para censura. */
 export async function censurarNaApi(
     arquivo: File,
     itens: ItemEscolhido[],

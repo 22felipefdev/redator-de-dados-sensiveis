@@ -1,13 +1,3 @@
-# Produção: sem hot reload, sem volumes de código e rootfs somente leitura.
-# Uso: API_AUTH_TOKEN=... TLS_CERT_DIR=/caminho/certs \
-#   docker compose -f docker-compose.prod.yml up -d --build
-# HTTP sai em 80 e TLS em 443; sobrescreva HTTP_PORT/WEB_PORT para outras
-# portas (o redirect do Nginx acompanha WEB_PORT via HTTPS_PORT).
-# A API não publica porta no host: só o Nginx do web a alcança na rede interna.
-# O proxy redireciona HTTP para HTTPS e aplica limite de corpo, rate limit e
-# headers de segurança. Defina TLS_CERT_DIR com fullchain.pem e privkey.pem
-# legíveis pelo usuário 101; nenhum certificado entra no repositório.
-
 services:
   api:
     build:
@@ -23,7 +13,6 @@ services:
     environment:
       PYTHONUNBUFFERED: "1"
       PYTHONDONTWRITEBYTECODE: "1"
-      # B1: credencial interna fornecida fora do repositório; sem padrão em produção.
       AUTH_TOKEN_ANALISAR: "${API_AUTH_TOKEN:?Defina API_AUTH_TOKEN para autenticar a API}"
       AUTH_TOKEN_CENSURAR: "${API_AUTH_TOKEN:?Defina API_AUTH_TOKEN para autenticar a API}"
       AUTH_TOKEN_AUDITAR: "${API_AUTH_TOKEN:?Defina API_AUTH_TOKEN para autenticar a API}"
@@ -31,26 +20,18 @@ services:
       OCR_CONCORRENCIA: "2"
       OCR_TIMEOUT: "60"
       TEMPO_TOTAL_OCR: "60"
-      # C1: PDF é lido como imagem; texto nativo exige opt-in explícito.
       PDF_TEXTO_NATIVO: "0"
       LOG_LEVEL: INFO
-      # B4: unidade da trilha e prazos de apagamento dos temporários.
       AUDIT_TENANT: "${AUDIT_TENANT:-padrao}"
       TEMP_TTL_SEGUNDOS: "86400"
       LIMPEZA_INTERVALO_SEGUNDOS: "3600"
-      # Com TLS em 443 o navegador envia Origin sem porta; sobrescreva
-      # CORS_ORIGINS junto com WEB_PORT quando publicar em outra porta.
       CORS_ORIGINS: "${CORS_ORIGINS:-https://localhost}"
-      # Em produção real, substitua pelo domínio do front:
-      # CORS_ORIGINS: "https://privacydocs.example.com"
-    # Sem `ports`: apenas a rede interna do Compose alcança a API na porta 8000.
     deploy:
       resources:
         limits:
           cpus: "2.0"
           memory: 2g
           pids: 256
-    # B4: rotação limita o volume de logs; a retenção final é do coletor externo.
     logging:
       driver: json-file
       options:
@@ -64,7 +45,6 @@ services:
     restart: unless-stopped
     environment:
       API_AUTH_TOKEN: "${API_AUTH_TOKEN:?Defina API_AUTH_TOKEN para autenticar a API}"
-      # O entrypoint usa isto para montar o sufixo do redirect HTTP→HTTPS.
       HTTPS_PORT: "${WEB_PORT:-443}"
     ports:
       - "${HTTP_PORT:-80}:8080"
@@ -78,7 +58,6 @@ services:
     tmpfs:
       - /tmp:size=16m,mode=1777
       - /var/cache/nginx:size=16m,mode=1777
-      # O entrypoint renderiza a configuração com o token neste diretório.
       - /etc/nginx/conf.d:size=1m,mode=1777
     depends_on:
       api:

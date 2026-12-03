@@ -1,10 +1,4 @@
-r"""Testes do proxy público: o que o Nginx expõe e como ele responde.
-
-O token de serviço injetado no `proxy_set_header` é credencial de máquina,
-não de administrador: quem consulta a trilha fala com a API pela rede
-interna. Aqui a rota `/api/auditoria` precisa sumir do proxy e as demais
-precisam continuar chegando ao backend.
-"""
+"""Testes do proxy público: o que o Nginx expõe e como ele responde."""
 import os
 import re
 import shutil
@@ -113,12 +107,7 @@ def _certificado(diretorio: Path) -> tuple[Path, Path]:
 
 
 def _diretorio_de_certs() -> Path:
-    """Pasta temporária montada em `/etc/nginx/certs` durante o teste.
-
-    O `tempfile.mkdtemp` cria a pasta em `0700` no Linux; o proxy
-    unprivileged roda como uid 101 e precisa atravessar a pasta para ler
-    os `.pem`, senão o nginx sai com `Permission denied` antes de escutar.
-    """
+    """Pasta temporária montada em `/etc/nginx/certs` durante o teste."""
     diretorio = Path(tempfile.mkdtemp(prefix="teste-nginx-"))
     os.chmod(diretorio, 0o755)
     return diretorio
@@ -185,13 +174,7 @@ class TesteDestinoDoRedirect(unittest.TestCase):
 
 
 class TestePermissaoDaPastaDeCerts(unittest.TestCase):
-    """O nginx unprivileged (uid 101) precisa atravessar a pasta de certs.
-
-    No Linux o `tempfile.mkdtemp` cria a pasta em `0700`; montada como
-    volume em `/etc/nginx/certs`, o processo do proxy não consegue ler
-    `fullchain.pem` e sai com `Permission denied` antes de escutar — foi
-    a causa das falhas de requisição real que só apareciam no CI.
-    """
+    """Testa as permissões da pasta de certificados."""
 
     def test_pasta_temporaria_fica_transitavel(self):
         """A pasta precisa permitir que outros usuários atravessem e leiam."""
@@ -212,8 +195,6 @@ class TestePermissaoDaPastaDeCerts(unittest.TestCase):
         corpo = re.search(r"def _subir\(self.*?(?=\n    def |\ndef )", fonte, re.S)
         self.assertIsNotNone(corpo, "método _subir não encontrado")
         self.assertIn("_diretorio_de_certs()", corpo.group(0))
-        # A agulha é montada para o próprio teste não contar no resultado:
-        # só a chamada com parêntese interessa — docstring não é chamada.
         agulha = "tempfile" + ".mkdtemp("
         self.assertEqual(
             fonte.count(agulha),
@@ -253,17 +234,11 @@ class TesteRequisicaoRealNoProxy(unittest.TestCase):
             _docker("network", "rm", self.rede)
 
     def _subir(self, porta_https: str = "") -> HTTPSConnection:
-        """Sobe backend falso + proxy e devolve a conexão TLS do proxy.
-
-        `porta_https` é o sufixo `${PORTA_HTTPS}` que o entrypoint calcula a
-        partir de `HTTPS_PORT`: vazio para 443, `:8443` para outra porta.
-        """
+        """Sobe backend falso + proxy e devolve a conexão TLS do proxy."""
         temporario = _diretorio_de_certs()
         self.addCleanup(lambda: _remover(temporario))
         cadeia, _ = _certificado(temporario)
 
-        # O backend devolve 200 em /api/* para provar que a rota comum
-        # atravessa o proxy; o nome `api` resolve pelo alias da rede.
         (temporario / "backend.conf").write_text(
             "server {\n"
             "    listen 8000;\n"
@@ -323,8 +298,6 @@ class TesteRequisicaoRealNoProxy(unittest.TestCase):
         publicada = _docker("port", self.proxy, "8443/tcp").stdout.strip()
         porta_tls = int(publicada.rsplit(":", 1)[1])
         contexto = ssl.create_default_context(cafile=str(cadeia))
-        # A requisição vai para 127.0.0.1; a cadeia continua validada contra
-        # o certificado gerado só para o teste.
         contexto.check_hostname = False
 
         ultimo_erro: Exception | None = None

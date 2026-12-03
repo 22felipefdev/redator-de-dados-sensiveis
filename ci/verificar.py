@@ -1,16 +1,4 @@
-r"""Gate único de verificação: testes, sintaxe, baseline, front e vulnerabilidades.
-
-Uso:
-    python ci/verificar.py --exigir-baseline       # front em web/
-    python ci/verificar.py --web <outro-front>     # caminho alternativo
-
-O front vive em web/ neste monorepo. Use --web (ou WEB_DIR) apenas para apontar
-para outra pasta. Com --container os testes da API rodam dentro do container,
-útil quando o Python local não tem FastAPI.
-
-O corpus é dado do cliente e não é versionado. Sem ele o baseline é avisado e
-pulado; use --exigir-baseline quando o corpus estiver disponível no runner.
-"""
+"""Gate único de verificação: testes, sintaxe, baseline, front e vulnerabilidades."""
 import argparse
 import os
 import re
@@ -19,7 +7,6 @@ import subprocess
 import sys
 from pathlib import Path
 
-# No Windows o console padrão é cp1252 e não imprime ✓ do npm.
 for fluxo in (sys.stdout, sys.stderr):
     if hasattr(fluxo, "reconfigure"):
         fluxo.reconfigure(encoding="utf-8", errors="replace")
@@ -130,8 +117,6 @@ def verificar_baseline(python, exigir):
         return
 
     ambiente = os.environ.copy()
-    # No Linux o Tesseract vem do PATH (apt no CI); no Windows, se não estiver
-    # no PATH, usamos o caminho de instalação padrão.
     if os.name == "nt" and not shutil.which("tesseract"):
         ambiente.setdefault(
             "TESSERACT_CMD", r"C:\Program Files\Tesseract-OCR\tesseract.exe"

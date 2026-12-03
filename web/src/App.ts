@@ -29,7 +29,6 @@ import type {
 
 type Etapa = 'envio' | 'analisando' | 'revisao' | 'resultado';
 
-// Usado só quando a API não responde: o servidor é a fonte dos perfis.
 const NIVEIS_PADRAO: Record<Dominio, Nivel> = {
     pessoal: 'manter',
     sensivel: 'remover',
@@ -45,7 +44,6 @@ export default function App() {
     const [dados, setDados] = useState<Dado[]>([]);
     const [selecionados, setSelecionados] = useState<Set<string>>(new Set());
     const [modo, setModo] = useState<ModoDeteccao>('api');
-    // Só um booleano: o front nunca aprende provedor, modelo ou chave.
     const [iaContextoDisponivel, setIaContextoDisponivel] = useState(false);
     const [perfis, setPerfis] = useState<PerfilApi[]>([]);
     const [perfil, setPerfil] = useState('externo');
@@ -110,7 +108,6 @@ export default function App() {
             setProgresso('Lendo o documento…');
             setDetalhe('Extraindo o texto e preparando a pré-visualização no navegador.');
 
-            // A requisição começa junto com a renderização local para poupar tempo.
             const respostaApi = analisarNaApi(selecionado, () => {
                 setProgresso('Aguardando sugestões contextuais (IA)…');
                 setDetalhe(
@@ -148,7 +145,6 @@ export default function App() {
                 let encontrados: Dado[];
                 if (resposta) {
                     if (tipoDetectado === 'imagem' && resposta.posicoes) {
-                        // O OCR devolve coordenadas no espaço original da imagem.
                         const fator =
                             novasPaginas[0].largura / (resposta.posicoes.largura || novasPaginas[0].largura);
                         trechos = [
@@ -188,7 +184,6 @@ export default function App() {
                     });
                     setModo('api');
                 } else if (tipoDetectado === 'texto') {
-                    // Sem API não há texto lido no navegador para detectar padrões.
                     encontrados = [];
                     setModo('local');
                 } else {
@@ -200,7 +195,6 @@ export default function App() {
 
                 setPaginas(novasPaginas);
                 setDados(encontrados);
-                // Sugestões da IA entram desmarcadas: quem decide é o cliente.
                 setSelecionados(
                     new Set(encontrados.filter((dado) => dado.selecionarPorPadrao).map((dado) => dado.id)),
                 );
@@ -277,8 +271,6 @@ export default function App() {
     const gerar = useCallback(async () => {
         if (!arquivo) return;
         const escolhidos = dados.filter((dado) => selecionados.has(dado.id));
-        // Texto não é censurável no servidor: a contagem e as referências cobrem
-        // todos os itens sinalizados, inclusive as sugestões desmarcadas da IA.
         const considerados = tipo === 'texto' ? dados : escolhidos;
         if (tipo !== 'texto' && !escolhidos.length) return;
         if (tipo !== 'texto' && modo !== 'api') {
@@ -312,14 +304,10 @@ export default function App() {
             ];
 
             if (tipo === 'texto') {
-                // O servidor só censura PDF e imagem: o texto volta original.
                 blob = arquivo;
                 nome = arquivo.name;
                 previa = [];
             } else {
-                // Quem escolhe é o cliente; o servidor reconfirma cada valor no
-                // próprio arquivo e devolve o arquivo sem o dado. Sem fallback:
-                // se falhar, nenhum arquivo é baixado.
                 const itens = escolhidos.map((dado) => ({
                     dado: dado.valor,
                     tipo: dado.categoria,
@@ -337,7 +325,6 @@ export default function App() {
                         return { url, largura, altura };
                     });
                 } else {
-                    // O servidor devolve PNG mesmo quando a entrada é JPG/WEBP.
                     nome = `${base}_censurado.png`;
                     previa = [
                         {

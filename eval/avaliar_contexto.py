@@ -1,12 +1,4 @@
-r"""Avalia as sugestões contextuais contra o corpus sintético.
-
-Execução:
-    .\.venv\Scripts\python.exe eval/avaliar_contexto.py --modo mock
-    .\.venv\Scripts\python.exe eval/avaliar_contexto.py --modo live
-
-``mock`` testa o encanamento (índices, validação, métricas) sem rede.
-``live`` chama o modelo real; os números variam e nunca entram no gate do CI.
-"""
+"""Avalia as sugestões contextuais contra o corpus sintético."""
 import argparse
 import json
 import re
