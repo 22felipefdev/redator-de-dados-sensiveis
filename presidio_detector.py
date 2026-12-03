@@ -3,7 +3,12 @@ import re
 from presidio_analyzer import AnalyzerEngine, Pattern, PatternRecognizer
 from presidio_analyzer.nlp_engine import NlpEngineProvider
 
-from campos import e_rotulo_conhecido, e_rotulo_sozinho, separar_rotulo
+from campos import (
+    e_rotulo_conhecido,
+    e_rotulo_sozinho,
+    inicio_apos_rotulo_repetido,
+    separar_rotulo,
+)
 from ocr import verificar_tamanho_texto
 from regex_parser import *
 
@@ -313,13 +318,16 @@ def _limpar_entidade_local(
 
     separado = separar_rotulo(linha)
     if separado is not None:
-        rotulo, valor, _ = separado
+        rotulo, linha, corte = separado
         # Campo conhecido já é tratado pelo extrator de campos; repetir aqui
         # criaria uma sugestão com o tipo errado.
         if e_rotulo_conhecido(rotulo):
             return None
-        linha = valor
-    elif e_rotulo_sozinho(linha, texto, inicio_linha, fim_linha):
+        inicio_linha += corte
+
+    inicio_valor = inicio_apos_rotulo_repetido(texto, inicio_linha)
+    linha = linha[inicio_valor - inicio_linha:]
+    if e_rotulo_sozinho(linha, texto, inicio_valor, fim_linha):
         return None
 
     linha = linha.strip(" \t.,;:")

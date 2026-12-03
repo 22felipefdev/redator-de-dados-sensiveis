@@ -19,7 +19,7 @@ import httpx
 import instructor
 from openai import OpenAI
 
-from campos import e_rotulo_sozinho, separar_rotulo
+from campos import e_rotulo_sozinho, inicio_apos_rotulo_repetido, separar_rotulo
 
 logger = logging.getLogger(__name__)
 
@@ -236,13 +236,17 @@ def _validar(
         inicio = _localizar(trecho_limpo, texto, dica)
         if inicio is None:
             continue
+        fim = inicio + len(trecho_limpo)
+        inicio = inicio_apos_rotulo_repetido(texto, inicio)
+        if inicio >= fim:
+            continue
         # Só o nome do campo (conhecido ou seguido de separador) não é dado:
         # riscar "Altura" deixaria o valor exposto e não protege ninguém.
-        if e_rotulo_sozinho(trecho_limpo, texto, inicio, inicio + len(trecho_limpo)):
+        if e_rotulo_sozinho(texto[inicio:fim], texto, inicio, fim):
             continue
         # O modelo pode devolver um bloco a mais; o servidor recorta nos
         # limites gerais antes de transformar sugestão em item selecionável.
-        fim = _limitar_a_bloco(texto, inicio, inicio + len(trecho_limpo))
+        fim = _limitar_a_bloco(texto, inicio, fim)
         if fim <= inicio:
             continue
         # O que o modelo viu mascarado não pode virar sugestão: o dado já

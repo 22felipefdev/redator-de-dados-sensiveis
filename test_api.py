@@ -3938,6 +3938,15 @@ class TesteRotuloDeSugestaoIa(unittest.TestCase):
         )
         self.assertEqual([item["trecho"] for item in resultado], ["Luna Malu"])
 
+    def test_nome_com_rotulo_repetido_na_sugestao(self):
+        texto = "Nome: Nome Felipe"
+        for trecho in (texto, "Nome Felipe"):
+            with self.subTest(trecho=trecho):
+                sugestao = self._sugestao(texto, trecho, "NOME_PESSOA", ("Nome",))
+                resultado = ia_contexto._validar([sugestao], texto)
+                self.assertEqual([item["trecho"] for item in resultado], ["Felipe"])
+                self.assertEqual(resultado[0]["inicio"], texto.index("Felipe"))
+
     def test_sexo_entrega_so_o_valor(self):
         texto = "Sexo: Feminino"
         resultado = ia_contexto._validar(
@@ -4060,6 +4069,61 @@ class TesteCamposDeFormulario(unittest.TestCase):
 
     def test_rotulo_sem_valor_nao_vira_item(self):
         self.assertEqual(self._campos("Bairro:\nAltura:"), set())
+
+    def test_rotulo_repetido_preserva_os_limites_do_valor(self):
+        from campos import extrair_campos
+
+        for texto, valor in (
+            ("Nome: Nome Felipe", "Felipe"),
+            ("Nome: NOME: Felipe", "Felipe"),
+            ("Nome: Nome: Nome  Felipe", "Felipe"),
+            ("Nome Nome Felipe", "Felipe"),
+            ("Nome - Nome Felipe", "Felipe"),
+            ("Nome:\n  Nome Felipe", "Felipe"),
+            ("Nome completo: Nome Felipe", "Felipe"),
+            ("Nome da Mãe: Nome da Mae Ana Silva", "Ana Silva"),
+            ("Bairro: Bairro: Centro", "Centro"),
+            ("Sexo: Sexo Feminino", "Feminino"),
+            ("Cidade: Cidade de Deus", "Cidade de Deus"),
+            ("Rua: Rua das Flores", "Rua das Flores"),
+            ("Nome: Felipe de Nome", "Felipe de Nome"),
+        ):
+            with self.subTest(texto=texto):
+                campo, = extrair_campos(texto)
+                self.assertEqual(campo["dado"], valor)
+                self.assertEqual(texto[campo["inicio"]:campo["fim"]], valor)
+
+    def test_censura_so_oculta_o_valor_em_imagem_com_rotulo_repetido(self):
+        imagem = Image.new("RGB", (1800, 200), "white")
+        desenho = ImageDraw.Draw(imagem)
+        fonte = ImageFont.load_default(size=42)
+        desenho.text((40, 45), "Nome: Nome Felipe", font=fonte, fill="black")
+        arquivo = io.BytesIO()
+        imagem.save(arquivo, format="PNG")
+        upload = {"arquivo": ("formulario.png", arquivo.getvalue(), "image/png")}
+
+        resposta = cliente.post("/api/analisar", files=upload)
+        self.assertEqual(resposta.status_code, 200)
+        corpo = resposta.json()
+        self.assertEqual([item["dado"] for item in corpo["itens"]], ["Felipe"])
+        self.assertEqual(corpo["revisar"], [])
+
+        resultado = cliente.post(
+            "/api/censurar", files=upload, data={"itens": json.dumps(corpo["itens"])},
+        )
+        self.assertEqual(resultado.status_code, 200)
+        with Image.open(io.BytesIO(resultado.content)) as saida:
+            fim_rotulo = 40 + round(desenho.textlength("Nome: Nome", font=fonte))
+            recorte = (0, 0, fim_rotulo, imagem.height)
+            self.assertEqual(saida.crop(recorte).tobytes(), imagem.crop(recorte).tobytes())
+            self.assertGreater(_pixels_escuros(saida), _pixels_escuros(imagem))
+            self.assertNotIn("felipe", ocr_normalizado(saida).casefold())
+
+    def test_selecao_anterior_com_rotulo_reconfirma_so_o_valor(self):
+        alvos, _, _, _ = censura._alvos_selecionados(
+            "Nome: Nome Felipe", [{"tipo": "NOME_PESSOA", "dado": "Nome Felipe"}],
+        )
+        self.assertEqual(alvos, [{"Felipe"}])
 
 
 class TesteCpfInvalidoParaRevisao(unittest.TestCase):

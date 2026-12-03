@@ -7,7 +7,8 @@ import pikepdf
 import pytesseract
 from PIL import Image, ImageDraw, ImageFont, ImageOps
 
-from detector import identificar_dados_sensiveis
+from campos import inicio_apos_rotulo_repetido
+from detector import ItemSensivel, identificar_dados_sensiveis
 from ocr import (
     IDIOMA,
     PSM_DETECCAO,
@@ -76,6 +77,28 @@ def _alvos_confirmados(texto: str) -> list[set[str]]:
     ]
 
 
+def _confirmar_selecao_com_rotulo(
+    texto: str, dado: str, tipo: str, itens: list[ItemSensivel]
+) -> ItemSensivel | None:
+    """Reconfirma uma seleção antiga que ainda inclui o rótulo repetido."""
+    candidatos = []
+    for item in itens:
+        if tipo and item.tipo != tipo:
+            continue
+        if not item.rotulo or item.inicio is None or item.fim is None:
+            continue
+        inicio = item.fim - len(dado)
+        if (
+            0 <= inicio < item.inicio
+            and texto.startswith(dado, inicio)
+            and inicio_apos_rotulo_repetido(texto, inicio) == item.inicio
+        ):
+            candidatos.append(item)
+    if len(candidatos) > 1:
+        raise CensuraNaoVerificadaError("Seleção ambígua após remover o rótulo repetido.")
+    return candidatos[0] if candidatos else None
+
+
 def _alvos_selecionados(
     texto: str, itens: list[dict]
 ) -> tuple[list[set[str]], set[str], list[str], list[str]]:
@@ -98,7 +121,10 @@ def _alvos_selecionados(
     for selecao in itens:
         modo = selecao.get("modo", "remover")
         tipo = selecao.get("tipo", "")
-        item = confirmados.get((selecao["dado"], tipo))
+        literal = selecao["dado"]
+        item = confirmados.get((literal, tipo))
+        if item is None:
+            item = _confirmar_selecao_com_rotulo(texto, literal, tipo, relatorio.itens)
         if item is not None:
             candidatos = {item.dado}
             if item.original:
@@ -107,7 +133,6 @@ def _alvos_selecionados(
             modos.append(modo)
             tipos.append(tipo)
             continue
-        literal = selecao["dado"]
         if literal not in texto:
             raise CensuraNaoVerificadaError(
                 "Um item selecionado não pôde ser localizado no arquivo."
