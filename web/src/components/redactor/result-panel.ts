@@ -18,7 +18,7 @@ interface ResultPanelProps {
 export function ResultPanel({ resultado, referencias, onVoltar, onNovo }: ResultPanelProps) {
     const detalhes: [string, string][] = [
         ['Arquivo', resultado.nome],
-        [resultado.texto ? 'Dados sinalizados' : 'Áreas cobertas', String(resultado.areas)],
+        [resultado.texto ? 'Dados sinalizados' : 'Dados censurados', String(resultado.quantidadeDados)],
         ['Páginas', String(resultado.paginas.length)],
         ['Tamanho', formatarTamanho(resultado.tamanho)],
     ];

@@ -1,4 +1,4 @@
-"""Testes da API. Execute: docker compose exec api python -m unittest -v test_api"""
+"""Testes de análise e exportação pela API."""
 import asyncio
 import io
 import json
@@ -47,8 +47,6 @@ from regex_parser import (
     validar_cnpj,
 )
 
-# Credencial fictícia: os testes exercitam a API como o proxy de desenvolvimento
-# fará, sem ler .env nem expor segredo real no repositório.
 TOKEN_TESTE = "token-local-de-teste"
 os.environ["AUTH_TOKEN_ANALISAR"] = TOKEN_TESTE
 os.environ["AUTH_TOKEN_CENSURAR"] = TOKEN_TESTE
@@ -93,7 +91,6 @@ def imagem_com_cpf(cpf: str = "123.456.789-09") -> bytes:
 
 
 def imagem_com_email_quebrado() -> bytes:
-    # Fonte padrão do PIL; o artefato de '@' é simulado pelo parser de email.
     fonte = ImageFont.load_default()
 
     imagem = Image.new("RGB", (900, 180), "white")
@@ -131,9 +128,6 @@ def pdf_texto(*paginas: str) -> bytes:
             f"/Contents {conteudo} 0 R "
             f"/Resources << /Font << /F1 3 0 R >> >> >>"
         ).encode()
-        # String de PDF é WinAnsi (latin-1): em UTF-8 o "ê" de "Agência"
-        # vira dois glifos errados e o Tesseract lê lixo no lugar da palavra.
-        # Uma página pode receber várias linhas (receiver uma lista de textos).
         linhas = (
             conteudo_pagina
             if isinstance(conteudo_pagina, (list, tuple))
@@ -208,12 +202,7 @@ def pdf_com_objetos_ocultos() -> bytes:
 
 
 def pdf_com_anexos() -> bytes:
-    """PDF com anexo embutido em `/Names`, `/AF` no catálogo e `/AF` nas páginas.
-
-    A página 1 tem o alvo (fica rasterizada na censura) e a página 2 é
-    preservada com texto: os dois caminhos de saída precisam terminar sem
-    nenhum arquivo associado.
-    """
+    """PDF com anexo embutido em `/Names`, `/AF` no catálogo e `/AF` nas páginas."""
     with pikepdf.open(io.BytesIO(pdf_texto("CPF: 123.456.789-09", "sem alvo"))) as pdf:
         fluxo = pdf.make_stream(b"conteudo do anexo: dado sensivel")
         fluxo.Type = pikepdf.Name("/EmbeddedFile")
@@ -238,11 +227,7 @@ def pdf_com_anexos() -> bytes:
 
 
 def _anexos_no_pdf(conteudo: bytes) -> list[str]:
-    """Estruturas de arquivo associado alcançáveis a partir do catálogo.
-
-    Procura `/AF`, árvores de nomes de anexos, filespecs e fluxos embutidos
-    andando pelo grafo de objetos do arquivo aberto.
-    """
+    """Estruturas de arquivo associado alcançáveis a partir do catálogo."""
     achados: list[str] = []
     with pikepdf.open(io.BytesIO(conteudo)) as pdf:
         visitados: set[tuple[int, int]] = set()
@@ -274,12 +259,7 @@ def _anexos_no_pdf(conteudo: bytes) -> list[str]:
 
 
 def pdf_imagem(imagem: Image.Image, largura: float, altura: float) -> bytes:
-    """Monta um PDF digitalizado com a imagem preenchendo a página, sem perda.
-
-    O fator de escala entre as amostras e o render a 300 DPI decide como o
-    Tesseract lê os dígitos; a combinação usada nos testes (canvas 900x216
-    em página 500x120) é a que produz leitura limpa e estável.
-    """
+    """Monta um PDF digitalizado com a imagem preenchendo a página, sem perda."""
     with pikepdf.new() as documento:
         stream = documento.make_stream(zlib.compress(imagem.tobytes()))
         stream.Filter = pikepdf.Name.FlateDecode
@@ -1127,13 +1107,11 @@ class TesteSpansConfirmadosNaApi(unittest.TestCase):
 
 class TesteEmailPontoFinal(unittest.TestCase):
     def test_email_seguido_de_ponto_final_eh_detectado(self):
-        # O ponto final da frase nao deve impedir a deteccao do email.
         texto = "Contato: joao@exemplo.com. Mais texto."
         evidencias = extrair_evidencias(texto)
         self.assertIn("joao@exemplo.com", evidencias.get("emails", []))
 
     def test_email_com_dominio_composto_continua_detectado(self):
-        # O ponto do dominio composto (.com.br) deve ser preservado.
         texto = "Contato: joao@exemplo.com.br."
         evidencias = extrair_evidencias(texto)
         self.assertIn("joao@exemplo.com.br", evidencias.get("emails", []))
@@ -1203,7 +1181,6 @@ class TesteOcrLimites(unittest.TestCase):
         self.assertIn("prazo", str(contexto.exception).lower())
 
     def test_pdf_acima_de_max_paginas_e_rejeitado(self):
-        # Cria um PDF com mais páginas que o teto (50 por padrão).
         paginas = ["Página de teste."] * (ocr.MAX_PAGINAS_OCR + 1)
         pdf = pdf_texto(*paginas)
         with tempfile.TemporaryDirectory() as diretorio:
@@ -1234,8 +1211,6 @@ class TesteOcrLimites(unittest.TestCase):
         self.assertIn(str(ocr.MAX_PIXELS_PAGINA), str(contexto.exception))
 
     def test_teto_de_pixels_conta_o_raster_a_300_dpi(self):
-        # 3464x3464 pt são 12 Mpt² (passam no teto antigo), mas viram
-        # ~208 Mpx a 300 DPI. A página precisa ser rejeitada antes do raster.
         from unittest.mock import MagicMock
 
         pagina_falsa = MagicMock()
@@ -1262,12 +1237,10 @@ class TesteOcrLimites(unittest.TestCase):
         pagina_falsa.to_image.assert_not_called()
 
     def test_orcamento_agregado_rejeita_antes_do_primeiro_raster(self):
-        # Cada página passa no teto individual, mas a soma das três estoura
-        # o orçamento do documento: a rejeição vem antes de qualquer raster.
         from unittest.mock import MagicMock
 
         pagina_falsa = MagicMock()
-        pagina_falsa.width = 612  # carta: ~8,4 Mpx a 300 DPI (abaixo do teto)
+        pagina_falsa.width = 612
         pagina_falsa.height = 792
         pagina_falsa.extract_text.return_value = None
         pagina_falsa.images = []
@@ -1291,7 +1264,6 @@ class TesteOcrLimites(unittest.TestCase):
         pagina_falsa.to_image.assert_not_called()
 
     def test_analise_rejeita_documento_acima_do_orcamento_com_413(self):
-        # O cliente precisa de 413 (arquivo grande demais), não de 500.
         with patch.object(ocr, "MAX_PIXELS_DOCUMENTO", 1_000_000, create=True):
             resposta = cliente.post(
                 "/api/analisar",
@@ -1307,9 +1279,6 @@ class TesteOcrLimites(unittest.TestCase):
         self.assertIn("pixels", resposta.json()["detail"])
 
     def test_rasterizacao_do_pdf_fica_sob_a_trava_do_pdfium(self):
-        # pdfium (pypdfium2) não é thread-safe: sem a trava, duas requisições
-        # com OCR_CONCORRENCIA=2 corrompem a memória do processo (double
-        # free/segfault reproduzido no benchmark do item 4).
         from unittest.mock import MagicMock
 
         observado = {}
@@ -1327,9 +1296,6 @@ class TesteOcrLimites(unittest.TestCase):
         self.assertEqual(imagem.size, (10, 10))
 
     def test_rasterizacao_concorrente_termina_sem_corromper_o_processo(self):
-        # Cenário de OCR_CONCORRENCIA=2 ampliado: quatro fios rasterizando ao
-        # mesmo tempo. Com a trava todas terminam; sem ela o pdfium derruba o
-        # processo com segfault (falha registrada no benchmark do item 4).
         pdf = pdf_texto("CPF: 123.456.789-09", "segunda página")
         erros = []
 
@@ -1338,7 +1304,7 @@ class TesteOcrLimites(unittest.TestCase):
                 with pdfplumber.open(io.BytesIO(pdf)) as documento:
                     for pagina in documento.pages:
                         ocr.rasterizar_pagina(pagina)
-            except Exception as erro:  # noqa: BLE001 - o teste quer todos
+            except Exception as erro:  # noqa: BLE001
                 erros.append(erro)
 
         fios = [threading.Thread(target=rasterizar) for _ in range(4)]
@@ -1349,8 +1315,6 @@ class TesteOcrLimites(unittest.TestCase):
         self.assertEqual(erros, [])
 
     def _itens_manter(self, quantidade: int) -> str:
-        # Perfil interno com todos os níveis em "manter": chega ao caminho
-        # "sem itens selecionados" sem precisar censurar de fato.
         return json.dumps(
             [{"dado": "123.456.789-09", "tipo": "CPF"} for _ in range(quantidade)]
         )
@@ -1772,7 +1736,6 @@ class TesteCnpjAlfanumerico(unittest.TestCase):
             [(item.tipo, item.dado) for item in relatorio.itens],
         )
 
-        # PDF 100% nativo: entra pela regra explícita do C1.
         with patch.dict(os.environ, {"PDF_TEXTO_NATIVO": "1"}):
             resposta = cliente.post(
                 "/api/censurar",
@@ -1834,8 +1797,6 @@ class TesteDetector(unittest.TestCase):
         )
 
     def test_cpf_com_espaco_ou_hifen_no_meio_e_detectado(self):
-        # OCR de tabela costuma perder a pontuação e separar os grupos por
-        # espaço; o dado continua sendo o mesmo CPF.
         for texto, esperado in (
             ("CPF: 678 085 841 26", "678 085 841 26"),
             ("CPF: 678-085-841-26", "678-085-841-26"),
@@ -1860,8 +1821,6 @@ class TesteDetector(unittest.TestCase):
         )
 
     def test_rotulo_rg_seguido_de_texto_sem_digitos_nao_e_achado(self):
-        # "identidade: 2 via" tinha dígito suficiente para o lookahead do
-        # padrão com espaço; a trava de 4 dígitos corta o falso positivo.
         texto = "identidade: 2 via"
         relatorio = api.identificar_dados_sensiveis(
             texto, api.extrair_evidencias(texto), api.analisar_texto(texto)
@@ -1890,11 +1849,11 @@ class TesteDetector(unittest.TestCase):
 
     def test_telefone_ambiguo_sem_rotulo_nao_e_detectado(self):
         casos = (
-            "11912345678",           # colado sem rótulo: o dado é um CPF
-            "4539 1488 0343 6467",   # cartão de crédito
-            "12-03-1985",            # data com hífen
-            "1234-5678",             # protocolo sem DDD
-            "10 1234-5678",          # DDD com zero não existe
+            "11912345678",
+            "4539 1488 0343 6467",
+            "12-03-1985",
+            "1234-5678",
+            "10 1234-5678",
         )
         for caso in casos:
             with self.subTest(caso=caso):
@@ -1924,10 +1883,10 @@ class TesteDetector(unittest.TestCase):
                 )
 
         negativos = (
-            "12/03/1985",             # sem rótulo: é data de documento
-            "Nascimento: 32/13/2024", # fora do calendário
-            "Nascimento: 12/03/85",   # ano de 2 dígitos é ambíguo
-            "Emissão: 12/03/1985",    # rótulo de outro campo
+            "12/03/1985",
+            "Nascimento: 32/13/2024",
+            "Nascimento: 12/03/85",
+            "Emissão: 12/03/1985",
         )
         for caso in negativos:
             with self.subTest(caso=caso):
@@ -1963,11 +1922,11 @@ class TesteDetector(unittest.TestCase):
                 )
 
         negativos = (
-            "1234-5",        # agência sem rótulo
-            "67890-1",       # conta sem rótulo
+            "1234-5",
+            "67890-1",
             "Conta: 5 itens",
-            "Agência: 12",   # curta demais
-            "pix: abc",      # não é chave
+            "Agência: 12",
+            "pix: abc",
         )
         for caso in negativos:
             with self.subTest(caso=caso):
@@ -1983,8 +1942,6 @@ class TesteDetector(unittest.TestCase):
                 )
 
     def test_cpf_prevalece_sobre_telefone_e_pix_colados(self):
-        # "12900000181" é CPF válido E passa em validar_telefone (3º dígito
-        # 9): sem a regra de colisão o mesmo literal apareceria 3 vezes.
         texto = "CPF: 12900000181\nTelefone: 12900000181\npix: 12900000181"
         relatorio = api.identificar_dados_sensiveis(
             texto, api.extrair_evidencias(texto), api.analisar_texto(texto)
@@ -2012,7 +1969,6 @@ class TesteTemporariosIsolados(unittest.TestCase):
         def espiar():
             with original() as caminho:
                 caminhos.append(caminho)
-                # A permissão precisa ser lida antes do contextmanager apagar o diretório.
                 if os.name != "nt":
                     modos.append(stat.S_IMODE(caminho.stat().st_mode))
                 yield caminho
@@ -2096,7 +2052,6 @@ class TesteAnalise(unittest.TestCase):
         self.assertEqual(resposta.status_code, 200)
         dados = resposta.json()
         self.assertEqual(dados["arquivo"], "teste.txt")
-        # Texto bruto é PII: nunca deve sair da API.
         self.assertNotIn("texto", dados)
         self.assertIsNone(dados["posicoes"])
         tipos = [item["tipo"] for item in dados["itens"]]
@@ -2112,6 +2067,46 @@ class TesteAnalise(unittest.TestCase):
         dados = resposta.json()
         self.assertTrue(dados["posicoes"]["palavras"])
         self.assertTrue(any(item["tipo"] == "CPF" for item in dados["itens"]))
+
+    def test_cpf_formatado_e_contiguo_formam_um_achado_com_duas_caixas(self):
+        valores = ["123.456.789-09", "12345678909"]
+        palavras = [
+            _palavra_ocr(valor, 40, y, 250, 32, (i,))
+            for i, (valor, y) in enumerate(zip(valores, (45, 130)))
+        ]
+        leitura = {
+            "texto": "\n".join(f"CPF: {v}" for v in valores),
+            "posicoes": {"largura": 1800, "altura": 320, "palavras": palavras},
+        }
+        with patch.object(api, "analisar_imagem", return_value=leitura):
+            resposta = cliente.post(
+                "/api/analisar", files={"arquivo": ("dois.png", imagem_com_cpf(), "image/png")},
+            )
+        self.assertEqual(resposta.status_code, 200)
+        cpf, = [item for item in resposta.json()["itens"] if item["tipo"] == "CPF"]
+        self.assertEqual([caixa["y"] for caixa in cpf["caixas"]], [45 / 320, 130 / 320])
+        for valor in valores:
+            alvos, _, _, _ = censura._alvos_selecionados(leitura["texto"], [{"tipo": "CPF", "dado": valor}])
+            self.assertEqual(len(censura._caixas_de_variantes(palavras, alvos[0])), 2)
+
+    def test_email_com_arroba_ilegivel_tem_caixa_e_aguarda_revisao(self):
+        valor = "joana.teste92 Bexample.com"
+        leitura = {
+            "texto": f"E-mail\t{valor}",
+            "posicoes": {
+                "largura": 1800, "altura": 320,
+                "palavras": [_palavra_ocr(valor, 45, 50, 500, 35, (1,))],
+            },
+        }
+        with patch.object(api, "analisar_imagem", return_value=leitura):
+            resposta = cliente.post(
+                "/api/analisar", files={"arquivo": ("email.png", imagem_com_cpf(), "image/png")},
+            )
+        self.assertEqual(resposta.status_code, 200)
+        email, = [item for item in resposta.json()["revisar"] if item["tipo"] == "E-mail"]
+        self.assertEqual(email["dado"], valor)
+        self.assertFalse(email["selecionar_por_padrao"])
+        self.assertEqual(len(email["caixas"]), 1)
 
     def test_extensao_invalida(self):
         resposta = cliente.post(
@@ -2358,7 +2353,6 @@ class TesteAnalise(unittest.TestCase):
         self.assertTrue(
             all(ref["tipo"] == "literal" for ref in contextual["referencias_lgpd"])
         )
-        # Categoria sem redação literal na lei precisa vir marcada como interpretação.
         interpretacoes = conhecimento_lgpd.referencias("PLANEJAMENTO_FAMILIAR")
         self.assertTrue(any(ref["tipo"] == "interpretacao" for ref in interpretacoes))
 
@@ -2410,7 +2404,6 @@ class TesteAnalise(unittest.TestCase):
             )
         ]
 
-        # Passa pela validação de verdade; só a chamada ao modelo é simulada.
         def sugerir(texto_recebido, **_opcoes):
             return ia_contexto._validar(sugestoes, texto_recebido)
 
@@ -2541,7 +2534,7 @@ class TesteAnalise(unittest.TestCase):
         sugestoes = [
             ia_contexto.SugestaoContexto(
                 trecho="diagnóstico de <condição>",
-                inicio=0,  # errado de propósito, como o Gemini costuma devolver
+                inicio=0,
                 fim=5,
                 categoria="SAUDE",
                 contexto_presidio=["Paciente"],
@@ -2614,8 +2607,74 @@ def selecao_json(*pares: tuple[str, ...]) -> str:
 
 
 class TesteCensura(unittest.TestCase):
+    def test_atestado_distingue_portador_do_cpf_da_afecao_com_cid_compacto(self):
+        from saude import intervalos_administrativos
+
+        texto = (
+            "Atesto, para os devidos fins, que Pessoa Fictícia, portador de CPF 123.456.789-09, "
+            "foi submetido à consulta,\n"
+            "sendo diagnosticado como portador da afecção CID-X123.\n"
+            "Em decorrência, deverá permanecer afastado de suas atividades laborativas "
+            "por um período de 1\ndia(s), a partir desta data."
+        )
+        r = cliente.post("/api/analisar", files={"arquivo": ("atestado.txt", texto.encode(), "text/plain")})
+        self.assertEqual(r.status_code, 200)
+        itens = r.json()["itens"]
+        self.assertEqual([i["dado"] for i in itens if i["tipo"] == "CPF"], ["123.456.789-09"])
+        self.assertEqual([i["dado"] for i in itens if i["tipo"] == "SAUDE"], [
+            "sendo diagnosticado como portador da afecção CID-X123",
+        ])
+        self.assertEqual([texto[a:b] for a, b in intervalos_administrativos(texto)], [
+            "afastado de suas atividades laborativas por um período de 1\ndia(s)",
+        ])
+        alvos, literais, _, _ = censura._alvos_selecionados(texto, itens)
+        self.assertTrue(censura._sobrou("X123", alvos, literais))
+
+    def test_cid_rotulado_preserva_grafia_compacta_e_leitura_ocr(self):
+        for codigo in ("X123", "X12.3", "XO23"):
+            with self.subTest(codigo=codigo):
+                relatorio = identificar_dados_sensiveis(f"Atestado\nCID-{codigo}.")
+                self.assertEqual([(i.tipo, i.dado) for i in relatorio.itens], [("SAUDE", codigo)])
+
+    def test_atestado_detecta_detalhes_clinicos_sem_ia(self):
+        texto = (
+            "ATESTADO MÉDICO\n"
+            "Diagnóstico: Asma; rinite; CID J45.9.\nCID: )20.9.\n"
+            "Medicação: Inalação por 7 dias.\n"
+            "Afastamento: 3 (três) dias.\n"
+        )
+        with patch.object(api, "IA_CONTEXTO", False):
+            resposta = cliente.post(
+                "/api/analisar", files={"arquivo": ("atestado.txt", texto.encode(), "text/plain")},
+            )
+        self.assertEqual(resposta.status_code, 200)
+        itens = resposta.json()["itens"]
+        self.assertEqual({item["dado"] for item in itens}, {"Asma; rinite", "J45.9", ")20.9", "Inalação por 7 dias"})
+        self.assertTrue(all(item["dominio"] == "sensivel" and item["selecionar_por_padrao"] for item in itens))
+
+    def test_prazo_e_aptidao_em_selecao_antiga_sao_protegidos(self):
+        for texto, trecho in (
+            ("Atesto que o paciente apresenta bronquite e necessita de três dias de afastamento.",
+             "bronquite e necessita de três dias de afastamento"),
+            ("AVALIAÇÃO OCUPACIONAL\nConclusão: Inapta para a função em razão de dor persistente.",
+             "Inapta para a função em razão de dor persistente"),
+        ):
+            with self.subTest(trecho=trecho), self.assertRaises(censura.CensuraNaoVerificadaError):
+                censura._alvos_selecionados(texto, [{"dado": trecho, "tipo": "SAUDE"}])
+
+    def test_sugestao_ampla_da_ia_preserva_conclusao_e_prazo(self):
+        for trecho, clinico in (
+            ("falta de ar e necessita de 3 dias de afastamento", "falta de ar"),
+            ("Inapta para a função, dor persistente", "dor persistente"),
+        ):
+            texto = "AVALIAÇÃO MÉDICA\n" + trecho
+            with self.subTest(trecho=trecho):
+                resultado = ia_contexto._validar([ia_contexto.SugestaoContexto(
+                    trecho=trecho, inicio=texto.index(trecho), fim=len(texto),
+                    categoria="SAUDE", contexto_presidio=["MÉDICA"], confianca=0.93,
+                )], texto)
+                self.assertEqual([item["trecho"] for item in resultado], [clinico])
     def setUp(self):
-        # Vários casos usam PDF 100% nativo; o C1 exige a regra explícita.
         ambiente = patch.dict(os.environ, {"PDF_TEXTO_NATIVO": "1"})
         ambiente.start()
         self.addCleanup(ambiente.stop)
@@ -2684,8 +2743,6 @@ class TesteCensura(unittest.TestCase):
             self.assertEqual(len(pagina.images), 1)
 
     def test_pdf_censurado_remove_cpf_com_espacos(self):
-        # O achado vem com espaços ("123 456 789 09") e o texto do PDF também;
-        # _normalizar junta os dois lados e a caixa é removida.
         pdf = pdf_texto("CPF: 123 456 789 09")
 
         resposta = cliente.post(
@@ -2756,8 +2813,6 @@ class TesteCensura(unittest.TestCase):
             self.assertEqual((resultado.pages[0].extract_text() or "").strip(), "")
 
     def test_pdf_digitalizado_censura_pixels_da_imagem(self):
-        # PDF sem texto nativo: a leitura do Tesseract varia conforme a fonte
-        # do runner. Fixamos as palavras e comparamos os pixels renderizados.
         imagem = Image.new("RGB", (900, 216), "white")
         ImageDraw.Draw(imagem).text(
             (30, 70), "CPF: 678.085.841-26", fill="black"
@@ -2810,10 +2865,8 @@ class TesteCensura(unittest.TestCase):
         with pdfplumber.open(io.BytesIO(resposta.content)) as resultado:
             self.assertEqual(len(resultado.pages), 2)
             primeira, segunda = resultado.pages
-            # Página com alvo: só imagem, sem camada de texto.
             self.assertEqual((primeira.extract_text() or "").strip(), "")
             self.assertEqual(len(primeira.images), 1)
-            # Página sem alvo: texto nativo preservado, sem rasterização.
             self.assertIn("Documento sem dados sensiveis", segunda.extract_text() or "")
             self.assertEqual(len(segunda.images), 0)
 
@@ -2841,12 +2894,12 @@ class TesteCensura(unittest.TestCase):
     def test_censurar_itens_invalidos_retornam_400(self):
         pdf = pdf_texto("CPF: 123.456.789-09")
         invalidos = (
-            "[]",                            # nada selecionado
-            "isto não é json",               # fora do formato
-            '"123.456.789-09"',              # não é lista
-            '[{"tipo": "CPF"}]',             # sem dado
-            '[{"dado": "  ", "tipo": "CPF"}]',  # dado vazio
-            '[{"dado": 123, "tipo": "CPF"}]',   # dado não é texto
+            "[]",
+            "isto não é json",
+            '"123.456.789-09"',
+            '[{"tipo": "CPF"}]',
+            '[{"dado": "  ", "tipo": "CPF"}]',
+            '[{"dado": 123, "tipo": "CPF"}]',
         )
         for campo in invalidos:
             with self.subTest(campo=campo):
@@ -2858,7 +2911,6 @@ class TesteCensura(unittest.TestCase):
                 self.assertEqual(resposta.status_code, 400)
 
     def test_censurar_respeita_selecao_do_cliente(self):
-        # Só o CPF é escolhido: a página do telefone é copiada intacta.
         pdf = pdf_texto("CPF: 123.456.789-09", "Telefone: 83 6483-5030")
 
         resposta = cliente.post(
@@ -2874,8 +2926,6 @@ class TesteCensura(unittest.TestCase):
             self.assertIn("83 6483-5030", segunda.extract_text() or "")
 
     def test_censurar_sugestao_de_ia_escolhida_e_censurada(self):
-        # "João Pereira" não é confirmado por regex/Presidio: só entra porque
-        # o cliente escolheu — o servidor localiza o literal no próprio texto.
         pdf = pdf_texto("Responsável: João Pereira")
 
         resposta = cliente.post(
@@ -2902,8 +2952,6 @@ class TesteCensura(unittest.TestCase):
         self.assertEqual(resposta.status_code, 422)
 
     def test_temporarios_sao_removidos_apos_os_endpoints(self):
-        # Nenhum conteúdo processado pode ficar em disco: a pasta temporária
-        # de cada requisição tem de sumir junto com a resposta.
         caminhos = []
         original = api.tempfile.TemporaryDirectory
 
@@ -2971,8 +3019,6 @@ class TesteCensura(unittest.TestCase):
         self.assertEqual(resposta.status_code, 400)
 
     def test_censurar_texto_recusa_com_mensagem_clara(self):
-        # C8: nunca devolver o original como se fosse censurado. Texto é
-        # recusado explicitamente, e a resposta não ecoa o dado do arquivo.
         resposta = cliente.post(
             "/api/censurar",
             files={
@@ -2991,7 +3037,6 @@ class TesteCensura(unittest.TestCase):
         self.assertNotIn("123.456.789-09", resposta.text)
 
     def test_analisar_texto_continua_permitido(self):
-        # A recusa vale só para a censura: a análise de .txt segue funcional.
         resposta = cliente.post(
             "/api/analisar",
             files={
@@ -3034,7 +3079,6 @@ class TesteVerificacaoDePaginaEscaneada(unittest.TestCase):
         return palavras
 
     def test_pagina_copiada_com_dado_legivel_falha_fechada(self):
-        # Na página 2 as caixas não apareceram, mas o OCR ainda lê o dado nela.
         with patch.object(
             censura,
             "_palavras_ocr",
@@ -3044,8 +3088,6 @@ class TesteVerificacaoDePaginaEscaneada(unittest.TestCase):
                 censura.censurar_pdf(self.pdf, self.texto, self.itens)
 
     def test_verificacao_por_ocr_da_pagina_copiada_detecta_o_dado(self):
-        # A página 2 tem palavras, mas nenhuma caixa bate com o alvo. Ainda
-        # assim o texto lido nela precisa ser verificado antes de copiar.
         original = censura._palavras_ocr
         chamadas = []
 
@@ -3060,8 +3102,6 @@ class TesteVerificacaoDePaginaEscaneada(unittest.TestCase):
                 censura.censurar_pdf(self.pdf, self.texto, self.itens)
 
     def test_orcamento_agregado_tambem_barra_a_censura(self):
-        # Mesmo orçamento vale em censurar_pdf: rejeição antes do raster,
-        # sem gastar CPU nem depender de extrair_texto ter rodado antes.
         with patch.object(ocr, "MAX_PIXELS_DOCUMENTO", 1_000_000, create=True):
             with patch.object(
                 censura,
@@ -3075,7 +3115,6 @@ class TesteVerificacaoDePaginaEscaneada(unittest.TestCase):
                 )
 
     def test_pagina_copiada_sem_palavras_do_ocr_falha_fechada(self):
-        # OCR cego de verdade: sem caixas e sem texto de verificação na página 2.
         original_palavras = censura._palavras_ocr
         original_texto = pytesseract.image_to_string
         chamadas_texto = []
@@ -3108,7 +3147,6 @@ class TesteOcorrenciasPorPagina(unittest.TestCase):
         )
         self.pdf = pdf_dois_scans(imagem)
         self.cpf = "678.085.841-26"
-        # É o que o extrator produziu: as duas páginas têm o mesmo dado.
         self.texto = (
             f"[Página 1]\nCPF: {self.cpf}\n\n[Página 2]\nCPF: {self.cpf}"
         )
@@ -3117,8 +3155,6 @@ class TesteOcorrenciasPorPagina(unittest.TestCase):
         ]
 
     def test_ocorrencia_sem_caixa_na_pagina_copiada_falha_fechado(self):
-        # A página 2 tem o dado no texto extraído, mas o OCR local não o viu:
-        # copiá-la silenciosamente deixaria o dado intacto no arquivo de saída.
         original_palavras = censura._palavras_ocr
         original_texto = pytesseract.image_to_string
         chamadas = []
@@ -3130,7 +3166,6 @@ class TesteOcorrenciasPorPagina(unittest.TestCase):
             return original_palavras(imagem)
 
         def texto(imagem, *argumentos, **palavras_chave):
-            # Depois da segunda leitura de palavras, é a verificação da página 2.
             if len(chamadas) >= 2:
                 return "rodape"
             return original_texto(imagem, *argumentos, **palavras_chave)
@@ -3185,7 +3220,6 @@ class TesteMetricaDeLog(unittest.TestCase):
         self.assertEqual(len(linhas), 1)
         self.assertIn("grupos_regex=", linhas[0])
         self.assertIn("candidatos_regex=", linhas[0])
-        # O campo antigo era solto: "70 ms: regex=7 presidio=..."
         self.assertNotRegex(linhas[0], r"(?<![a-z_])regex=\d+")
 
 
@@ -3227,8 +3261,6 @@ class TestEmailQuebrado(unittest.TestCase):
         )
 
     def test_ruido_de_outra_coluna_entre_dominio_e_quebra(self):
-        # Arquivo real: "Email ...@exampl Idade 34" / "e.com". O ruído não
-        # entra no original, senão a censura apagaria também a idade.
         itens = [
             i for i in self.itens("Email mariana.almeida@exampl Idade 34\ne.com")
             if i.tipo == "E-mail"
@@ -3308,9 +3340,6 @@ class TestEmailQuebrado(unittest.TestCase):
         )
 
     def test_api_censura_as_duas_linhas_do_email(self):
-        # A leitura do Tesseract muda com a fonte da plataforma; o que importa
-        # aqui é que as duas linhas localizadas sejam cobertas. Fixamos as
-        # palavras e comparamos os pixels antes e depois.
         original = Image.open(io.BytesIO(imagem_com_email_quebrado())).convert("RGB")
         areas = ((35, 40, 760, 125), (35, 160, 360, 245))
         palavras = [
@@ -3359,10 +3388,7 @@ class TestEmailQuebrado(unittest.TestCase):
             )
 
     def test_api_censura_email_quebrado_em_pdf_com_texto_nativo(self):
-        # O raster lê "@exampl" como "Qiexamepl"; as caixas vêm do texto
-        # nativo e o campo ao lado ("Idade 34") precisa permanecer.
         pdf = pdf_texto(["Email mariana.almeida@exampl Idade 34", "e.com"])
-        # Caixas nativas só entram pela regra explícita do C1.
         with patch.dict(os.environ, {"PDF_TEXTO_NATIVO": "1"}):
             resposta = cliente.post(
                 "/api/censurar",
@@ -3378,10 +3404,6 @@ class TestEmailQuebrado(unittest.TestCase):
             pagina = resultado.pages[0]
             self.assertEqual(len(pagina.images), 1)
             imagem = pagina.to_image(resolution=300).original.convert("RGB")
-            # O ruído da outra coluna não entra em `original` (teste unitário
-            # acima), então a caixa preta só cobre os pedaços do e-mail. O OCR
-            # da saída é usado só para provar que o dado sumiu: ele lê mal as
-            # palavras vizinhas ao retângulo e não serve para conferir "Idade".
             texto = pytesseract.image_to_string(imagem, lang="por")
             self.assertNotIn("mariana.almeida", texto)
             self.assertNotIn("e.com", texto)
@@ -3411,10 +3433,8 @@ class TestePosProcessamentoControlado(unittest.TestCase):
         self.assertEqual(normalizar_digitos("CPF 123"), "123")
 
     def test_mapa_de_cnpj_e_limitado_ao_documentado(self):
-        # "I" é ruído de OCR documentado e converge para o dígito certo...
         self.assertEqual(normalizar_cnpj("11.222.333/0001-8I"), "11222333000181")
         self.assertTrue(validar_cnpj("11.222.333/0001-8I"))
-        # ...letra fora do mapa não é "adivinhada" nem aceita.
         self.assertEqual(normalizar_cnpj("11.222.333/0001-8K"), "1122233300018K")
         self.assertFalse(validar_cnpj("11.222.333/0001-8K"))
 
@@ -3437,7 +3457,6 @@ class TestePosProcessamentoControlado(unittest.TestCase):
 
 class TesteHigienePdf(unittest.TestCase):
     def setUp(self):
-        # O PDF de teste tem texto nativo; o C1 exige a regra explícita.
         ambiente = patch.dict(os.environ, {"PDF_TEXTO_NATIVO": "1"})
         ambiente.start()
         self.addCleanup(ambiente.stop)
@@ -3498,7 +3517,6 @@ class TesteAnexosDePdf(unittest.TestCase):
     """Anexos associados (`/AF`, `/Names`) não podem sobreviver à saída."""
 
     def setUp(self):
-        # O PDF de teste tem texto nativo; o C1 exige a regra explícita.
         ambiente = patch.dict(os.environ, {"PDF_TEXTO_NATIVO": "1"})
         ambiente.start()
         self.addCleanup(ambiente.stop)
@@ -3694,8 +3712,6 @@ class TesteContentDispositionSeguro(unittest.TestCase):
         conteudo: bytes | None = None,
         tipo_mime: str = "image/png",
     ) -> str:
-        # Perfil 'interno' mantém o domínio pessoal: a API devolve o arquivo
-        # original sem rodar OCR, mas ainda monta o Content-Disposition.
         resposta = cliente.post(
             "/api/censurar",
             files={
@@ -3714,7 +3730,6 @@ class TesteContentDispositionSeguro(unittest.TestCase):
         return resposta.headers["content-disposition"]
 
     def test_delimitadores_e_controle_nao_entram_no_cabecalho(self):
-        # A higienização vale para qualquer extensão aceita no download.
         formatos = (
             ("png", imagem_com_cpf(), "image/png"),
             ("jpg", imagem_jpeg(), "image/jpeg"),
@@ -3791,8 +3806,6 @@ class TesteSeparacaoDeBlocos(unittest.TestCase):
                 ("ENDERECO", "Hallandale Beach, FL, 33009"),
             ],
         )
-        # Nenhum dado da área sugerida se perde com o recorte (só as quebras
-        # de linha nas bordas são aparadas).
         self.assertEqual(
             "".join(
                 item["trecho"]
@@ -3938,6 +3951,21 @@ class TesteRotuloDeSugestaoIa(unittest.TestCase):
         )
         self.assertEqual([item["trecho"] for item in resultado], ["Luna Malu"])
 
+    def test_nome_com_rotulo_repetido_na_sugestao(self):
+        texto = "Nome: Nome Felipe"
+        for trecho in (texto, "Nome Felipe"):
+            with self.subTest(trecho=trecho):
+                sugestao = self._sugestao(texto, trecho, "NOME_PESSOA", ("Nome",))
+                resultado = ia_contexto._validar([sugestao], texto)
+                self.assertEqual([item["trecho"] for item in resultado], ["Felipe"])
+                self.assertEqual(resultado[0]["inicio"], texto.index("Felipe"))
+
+    def test_sugestao_de_tabela_termina_no_limite_do_valor(self):
+        texto = "Referência\tPraça do Sol\nBairro\tCentro"
+        sugestao = self._sugestao(texto, texto, contexto=("Referência",))
+        resultado = ia_contexto._validar([sugestao], texto)
+        self.assertEqual([item["trecho"] for item in resultado], ["Praça do Sol"])
+
     def test_sexo_entrega_so_o_valor(self):
         texto = "Sexo: Feminino"
         resultado = ia_contexto._validar(
@@ -3951,7 +3979,6 @@ class TesteRotuloDeSugestaoIa(unittest.TestCase):
         self.assertEqual([item["trecho"] for item in resultado], ["Feminino"])
 
     def test_sugestao_que_e_so_rotulo_e_descartada(self):
-        # Era o defeito relatado: a tarja caía sobre "Altura", não sobre 1,82.
         texto = "Altura: 1,82"
         resultado = ia_contexto._validar(
             [self._sugestao(texto, "Altura", contexto=("Altura",))], texto
@@ -3959,7 +3986,6 @@ class TesteRotuloDeSugestaoIa(unittest.TestCase):
         self.assertEqual(resultado, [])
 
     def test_rotulo_desconhecido_sai_da_sugestao(self):
-        # A separação é pela forma do campo, não por uma lista de rótulos.
         texto = "Matrícula: 998877"
         resultado = ia_contexto._validar(
             [
@@ -4009,7 +4035,6 @@ class TesteRotuloDeSugestaoIa(unittest.TestCase):
         )
         self.assertEqual(resposta.status_code, 200)
         itens = resposta.json()["itens"]
-        # O valor é censurado; o rótulo "Bairro" nunca vira dado.
         self.assertTrue(any(item["dado"] == "Centro" for item in itens), itens)
         self.assertFalse(
             any(item["dado"].startswith("Bairro") for item in itens), itens
@@ -4061,6 +4086,100 @@ class TesteCamposDeFormulario(unittest.TestCase):
     def test_rotulo_sem_valor_nao_vira_item(self):
         self.assertEqual(self._campos("Bairro:\nAltura:"), set())
 
+    def test_rotulo_repetido_preserva_os_limites_do_valor(self):
+        from campos import extrair_campos
+
+        for texto, valor in (
+            ("Nome: Nome Felipe", "Felipe"),
+            ("Nome: NOME: Felipe", "Felipe"),
+            ("Nome: Nome: Nome  Felipe", "Felipe"),
+            ("Nome Nome Felipe", "Felipe"),
+            ("Nome - Nome Felipe", "Felipe"),
+            ("Nome:\n  Nome Felipe", "Felipe"),
+            ("Nome completo: Nome Felipe", "Felipe"),
+            ("Nome da Mãe: Nome da Mae Ana Silva", "Ana Silva"),
+            ("Bairro: Bairro: Centro", "Centro"),
+            ("Sexo: Sexo Feminino", "Feminino"),
+            ("Cidade: Cidade de Deus", "Cidade de Deus"),
+            ("Rua: Rua das Flores", "Rua das Flores"),
+            ("Nome: Felipe de Nome", "Felipe de Nome"),
+        ):
+            with self.subTest(texto=texto):
+                campo, = extrair_campos(texto)
+                self.assertEqual(campo["dado"], valor)
+                self.assertEqual(texto[campo["inicio"]:campo["fim"]], valor)
+
+    def test_censura_so_oculta_o_valor_em_imagem_com_rotulo_repetido(self):
+        imagem = Image.new("RGB", (1800, 200), "white")
+        desenho = ImageDraw.Draw(imagem)
+        fonte = ImageFont.load_default(size=42)
+        desenho.text((40, 45), "Nome: Nome Felipe", font=fonte, fill="black")
+        arquivo = io.BytesIO()
+        imagem.save(arquivo, format="PNG")
+        upload = {"arquivo": ("formulario.png", arquivo.getvalue(), "image/png")}
+
+        resposta = cliente.post("/api/analisar", files=upload)
+        self.assertEqual(resposta.status_code, 200)
+        corpo = resposta.json()
+        self.assertEqual([item["dado"] for item in corpo["itens"]], ["Felipe"])
+        self.assertEqual(corpo["revisar"], [])
+
+        resultado = cliente.post(
+            "/api/censurar", files=upload, data={"itens": json.dumps(corpo["itens"])},
+        )
+        self.assertEqual(resultado.status_code, 200)
+        with Image.open(io.BytesIO(resultado.content)) as saida:
+            fim_rotulo = 40 + round(desenho.textlength("Nome: Nome", font=fonte))
+            recorte = (0, 0, fim_rotulo, imagem.height)
+            self.assertEqual(saida.crop(recorte).tobytes(), imagem.crop(recorte).tobytes())
+            self.assertGreater(_pixels_escuros(saida), _pixels_escuros(imagem))
+            self.assertNotIn("felipe", ocr_normalizado(saida).casefold())
+
+    def test_selecao_anterior_com_rotulo_reconfirma_so_o_valor(self):
+        alvos, _, _, _ = censura._alvos_selecionados(
+            "Nome: Nome Felipe", [{"tipo": "NOME_PESSOA", "dado": "Nome Felipe"}],
+        )
+        self.assertEqual(alvos, [{"Felipe"}])
+
+    def test_colunas_alinhadas_permanecem_campos_com_valores_distintos(self):
+        from campos import inicio_do_valor
+
+        linhas = [
+            [_palavra_ocr(rotulo, 40, y, 100, 20, (y,)),
+             _palavra_ocr(valor, 250, y, 120, 20, (y,))]
+            for y, (rotulo, valor) in enumerate((
+                ("Nome materno", "Helena Lima"),
+                ("Nome paterno", "André Costa"),
+                ("Bairro", "Centro Histórico"),
+                ("Referência", "Praça do Sol"),
+            ))
+        ]
+        texto = layout.texto_de_linhas(linhas)
+        bairro = texto.index("Centro")
+        with patch("presidio_detector.analisar_entidades_locais", return_value=[
+            {"tipo": "LOCALIZACAO", "dado": "Centro", "inicio": bairro, "fim": bairro + 6},
+        ]):
+            relatorio = identificar_dados_sensiveis(texto, com_revisar=True)
+        self.assertEqual([(i.tipo, i.dado) for i in relatorio.itens], [
+            ("Nome da mãe", "Helena Lima"),
+            ("Nome do pai", "André Costa"),
+            ("Bairro", "Centro Histórico"),
+        ])
+        self.assertEqual(relatorio.revisar, [])
+        referencia = texto.index("Referência")
+        self.assertEqual(inicio_do_valor(texto, referencia), texto.index("Praça"))
+
+    def test_contagem_e_caixas_usam_valores_inteiros(self):
+        texto = "O produto 120 usa o código AB20.\nTipo sanguíneo\tO-\nIdade\t20\nIdade:20"
+        self.assertEqual(censura._ocorrencias(texto, {"20"}), 2)
+        self.assertEqual(censura._ocorrencias(texto, {"O-"}), 1)
+        self.assertEqual(censura._variantes({"AB20"}), {"AB20"})
+        palavras = [
+            _palavra_ocr(palavra, x, 0, 9, 10, (1,))
+            for x, palavra in enumerate(("O", "produto", "usa", "O", "-"))
+        ]
+        self.assertEqual(len(censura._caixas_correspondentes(palavras, "O-")), 1)
+
 
 class TesteCpfInvalidoParaRevisao(unittest.TestCase):
     """CPF inválido é pista para revisão, nunca dado confirmado."""
@@ -4109,6 +4228,28 @@ class TesteCampoDeRevisao(unittest.TestCase):
 
     TEXTO = b"Ana Souza mora em Salvador."
 
+    def test_paginacao_e_titulo_nao_viram_localizacao(self):
+        from types import SimpleNamespace
+        from presidio_detector import analisar_entidades_locais
+
+        texto = "[Página 1]\nFORMULÁRIO DE REGISTROS\nVisita a Registros.\nDOCUMENTO Página 1"
+        trechos = list(re.finditer(r"Página|REGISTROS|Registros", texto))
+        entidades = [
+            SimpleNamespace(entity_type="LOCATION", start=m.start(), end=m.end())
+            for m in trechos
+        ]
+        with patch("presidio_detector.analisador.analyze", return_value=entidades):
+            revisao = analisar_entidades_locais(texto)
+        self.assertEqual([(i["dado"], i["inicio"]) for i in revisao], [
+            ("Registros", texto.index("Registros")),
+        ])
+
+    def test_censura_recusa_sugestao_antiga_de_paginacao_ou_titulo(self):
+        texto = "[Página 1]\nFORMULÁRIO DE REGISTROS\nTexto sem campos.\nDOCUMENTO Página 1"
+        for dado in ("Página", "REGISTROS"):
+            with self.subTest(dado=dado), self.assertRaises(censura.CensuraNaoVerificadaError):
+                censura._alvos_selecionados(texto, [{"tipo": "LOCALIZACAO", "dado": dado}])
+
     def _analisar(self):
         return cliente.post(
             "/api/analisar",
@@ -4146,7 +4287,6 @@ class TesteCampoDeRevisao(unittest.TestCase):
                 self.assertNotIn(termo, corpo)
 
     def test_revisar_nao_devolve_rotulo_de_campo(self):
-        # O NER local confundia o rótulo com o valor e sugeria "Peso"/"Altura".
         texto = (
             "Peso: 20kg\n"
             "Altura: 1,82m\n"
@@ -4165,7 +4305,6 @@ class TesteCampoDeRevisao(unittest.TestCase):
                 self.assertNotIn(item["dado"].strip().casefold(), proibidos)
 
     def test_revisar_nao_atravessa_quebra_de_linha(self):
-        # O NER juntava o nome com o rótulo da linha seguinte: "Maria...\nCPF".
         texto = "Maria Aparecida da Silva\nCPF: 123.456.789-09"
         resposta = cliente.post(
             "/api/analisar",
@@ -4178,7 +4317,6 @@ class TesteCampoDeRevisao(unittest.TestCase):
                 self.assertFalse(item["dado"].casefold().rstrip().endswith("cpf"))
 
     def test_entidade_de_duas_letras_nao_vira_sugestao(self):
-        # "PE" sozinho é ambíguo (UF, palavra, ruído); não deve ser sugerido.
         resposta = cliente.post(
             "/api/analisar",
             files={"arquivo": ("sigla.txt", b"PE", "text/plain")},
@@ -4190,8 +4328,6 @@ class TesteCampoDeRevisao(unittest.TestCase):
         )
 
     def test_nome_de_uma_palavra_depois_de_rotulo_vira_item(self):
-        # O separador já delimita o valor: "Nome: Joao" não precisa de nome
-        # completo para ser confirmado, e o rótulo fica fora do dado.
         resposta = cliente.post(
             "/api/analisar",
             files={"arquivo": ("nome.txt", b"Nome: Joao", "text/plain")},

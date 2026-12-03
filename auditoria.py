@@ -1,11 +1,4 @@
-r"""Trilha de auditoria estruturada, sem conteúdo sensível.
-
-O evento registrado contém metadados operacionais (tempo, correlação,
-unidade, tipo/tamanho do arquivo, páginas, contagens por tipo, decisão e
-duração). Nunca recebe nome de arquivo, texto, valores detectados nem trecho
-devolvido por IA. A coleta durável é feita pelo pipeline de logs; a consulta
-em memória usa cadeia de hash apenas para detectar alteração acidental.
-"""
+"""Trilha de auditoria estruturada, sem conteúdo sensível."""
 from __future__ import annotations
 
 import hashlib
@@ -22,14 +15,9 @@ from uuid import uuid4
 logger = logging.getLogger("privacydocs.auditoria")
 
 _TENANT_PADRAO = "padrao"
-# Só caracteres de rótulos conhecidos passam. Qualquer valor com espaço,
-# pontuação de dado (CPF, e-mail) ou formato inesperado vira "OUTRO".
 _SEGURO = re.compile(r"^[A-Za-zÀ-ÿ0-9_./-]{1,64}$")
 _MARCADOR_PAGINA = re.compile(r"\[Página (\d+)\]")
 
-# B6: segmento recente em memória, com cadeia SHA-256. Não é storage imutável:
-# quem executar código no processo consegue recalcular a cadeia. A durabilidade
-# e a imutabilidade reais continuam no coletor externo de logs.
 MAX_EVENTOS = max(1, int(os.getenv("AUDIT_MAX_EVENTOS", "1000")))
 _memoria: list[dict] = []
 _trava = threading.Lock()

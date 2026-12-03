@@ -4,7 +4,7 @@ from unittest.mock import patch
 
 try:
     from . import verificar
-except ImportError:  # execução direta do arquivo
+except ImportError:
     import verificar
 
 

@@ -2,10 +2,8 @@ import { fileURLToPath, URL } from 'node:url';
 import react from '@vitejs/plugin-react';
 import { defineConfig, type ProxyOptions } from 'vite';
 
-// Dentro do Compose o backend se chama "api". Fora dele, use API_URL (ou VITE_API_URL).
 const alvoApi = process.env.API_URL || process.env.VITE_API_URL || 'http://api:8000';
 
-// O token fica no processo do Vite e é injetado no proxy; nunca entra no bundle.
 function injetarCredencial(
     proxy: Parameters<NonNullable<ProxyOptions['configure']>>[0],
 ): void {
@@ -19,7 +17,6 @@ const proxyApi = (): ProxyOptions => ({
     target: alvoApi.replace(/\/$/, ''),
     changeOrigin: true,
     configure: injetarCredencial,
-    // Sem diretivas do Nginx no dev: o limite é da API e do front.
     proxyTimeout: 120_000,
 });
 

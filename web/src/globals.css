@@ -62,7 +62,6 @@
   }
 }
 
-/* A tarja cobre a palavra por ~5 s, some por ~5 s e recomeça em loop. */
 @keyframes tarja {
   0%   { transform: scaleX(0); opacity: 0; }
   5%   { transform: scaleX(1); opacity: 1; }

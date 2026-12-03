@@ -13,11 +13,10 @@ from layout import (
     linhas_de,
     mesclar_palavras,
     palavras_de_dados,
+    palavras_de_valores,
+    palavras_sem_rotulos,
     texto_de_linhas,
 )
-# C2: arquivo versionado com os parâmetros do OCR. É o único lugar onde
-# idioma, DPI alvo, timeout por página e pré-processamento são definidos;
-# mudar um deles é mudar este arquivo, com diff revisável no git.
 CAMINHO_CONFIGURACAO = Path(__file__).with_name("config") / "ocr.json"
 
 
@@ -32,42 +31,25 @@ def carregar_configuracao() -> dict:
 
 
 _CONFIGURACAO = carregar_configuracao()
-# Idioma do Tesseract, DPI de rasterização e prazo por página.
 IDIOMA = _CONFIGURACAO["idioma"]
 RESOLUCAO_DPI = int(_CONFIGURACAO["dpi_alvo"])
 TIMEOUT_PAGINA = float(_CONFIGURACAO["timeout_pagina_s"])
-# Passe de segmentação usado para caixas e verificação; os candidatos são
-# as tentativas do modo de extração, escolhidas por confiança média.
 OEM = int(_CONFIGURACAO["oem"])
 PSM_DETECCAO = int(_CONFIGURACAO["psm_deteccao"])
 PSM_CANDIDATOS = tuple(int(psm) for psm in _CONFIGURACAO["psm_candidatos"])
 PREPROCESSAMENTO = dict(_CONFIGURACAO["preprocessamento"])
-# Derivados para quem só precisa do valor (ocr_posicoes, censura).
 BORDA = int(PREPROCESSAMENTO["borda_px"])
 LADO_MINIMO = int(PREPROCESSAMENTO["lado_minimo_px"])
 ESCALA_MAXIMA = float(PREPROCESSAMENTO["escala_maxima"])
 
-# Teto de páginas rasterizadas por PDF (evita OCR em documentos gigantes).
 MAX_PAGINAS_OCR = max(1, int(os.getenv("MAX_PAGINAS_OCR", "50")))
 
-# Teto de pixels RASTERIZADOS por página, não de pontos: uma página de
-# 3464x3464 pt passaria no teto antigo e viraria ~208 Mpx a 300 DPI.
 MAX_PIXELS_PAGINA = max(
     1, int(os.getenv("MAX_PIXELS_PAGINA", str(3000 * 4000)))
 )
-# Orçamento AGREGADO de rasterização do documento inteiro: a soma dos pixels
-# de todas as páginas. Cada página pode passar no teto individual e o PDF
-# ainda assim pedir centenas de Mpx no total; o orçamento barre o arquivo
-# com só geometria, antes do primeiro `to_image` e do primeiro OCR.
-# Dimensionado pelo benchmark de RAM/tempo (STUDY_NOTES): raster+OCR rende
-# ~9 Mpx/s, então 400 Mpx gastam ~45 s do prazo de 60 s e sobra margem para
-# a detecção. O pior caso antes deste teto (50 páginas × 12 Mpx = 600 Mpx)
-# é rejeitado de imediato, sem ocupar slot nem CPU.
 MAX_PIXELS_DOCUMENTO = max(
     1, int(os.getenv("MAX_PIXELS_DOCUMENTO", str(400 * 1_000_000)))
 )
-# spaCy falha acima de 1 M de caracteres (E088). Ficamos abaixo disso para
-# que texto/PDF OCR nunca vire 500 no Presidio nem chegue inteiro à IA.
 MAX_CARACTERES_TEXTO = max(
     1, int(os.getenv("MAX_CARACTERES_TEXTO", "900000"))
 )
@@ -115,12 +97,7 @@ def verificar_tamanho_pagina(pagina, numero: int) -> None:
 
 
 def conferir_orcamento_rasterizacao(paginas) -> None:
-    """Soma os pixels de todas as páginas e barra antes do primeiro raster.
-
-    Só lê geometria (largura/altura): nenhum `to_image` roda aqui. O teto
-    individual de cada página vem primeiro para nomear a página culpada;
-    depois a soma é comparada ao orçamento do documento inteiro.
-    """
+    """Soma os pixels de todas as páginas e barra antes do primeiro raster."""
     total = 0
     for numero, pagina in enumerate(paginas, start=1):
         verificar_tamanho_pagina(pagina, numero)
@@ -132,11 +109,6 @@ def conferir_orcamento_rasterizacao(paginas) -> None:
         )
 
 
-# O pdfium (pypdfium2) não é thread-safe: com OCR_CONCORRENCIA=2 duas
-# requisições podem abrir/renderizar páginas ao mesmo tempo e corromper a
-# memória do processo (double free/segfault reproduzido no benchmark do
-# item 4). A trava cobre só a chamada ao pdfium; o OCR roda no subprocesso
-# do Tesseract e a detecção em Python seguem em paralelo.
 _trava_rasterizacao = threading.Lock()
 
 
@@ -146,19 +118,32 @@ def rasterizar_pagina(pagina):
         return pagina.to_image(resolution=RESOLUCAO_DPI).original
 
 
-def _preparar_imagem(imagem):
-    """Corrige orientação EXIF e melhora tamanho/contraste.
+def palavras_nativas(pagina, resolucao=RESOLUCAO_DPI):
+    """Converte as palavras da camada de texto para a escala do raster."""
+    fator = resolucao / 72
+    palavras = []
+    for item in pagina.extract_words():
+        texto = (item.get("text") or "").strip()
+        if texto:
+            palavras.append({
+                "texto": texto,
+                "x": round(float(item["x0"]) * fator),
+                "y": round(float(item["top"]) * fator),
+                "largura": round((float(item["x1"]) - float(item["x0"])) * fator),
+                "altura": round((float(item["bottom"]) - float(item["top"])) * fator),
+                "linha": ("nativo", round(float(item["top"]), 1)),
+            })
+    return palavras
 
-    Todos os valores vêm de `PREPROCESSAMENTO`, que é lido do arquivo
-    versionado: a mesma imagem prepara do mesmo jeito em qualquer execução.
-    """
+
+def _preparar_imagem(imagem):
+    """Corrige orientação EXIF e melhora tamanho/contraste."""
     from PIL import Image, ImageEnhance, ImageOps
 
     config = PREPROCESSAMENTO
     imagem = ImageOps.exif_transpose(imagem)
     imagem = ImageOps.grayscale(imagem)
 
-    # Fotos pequenas costumam perder detalhes de caracteres como 1 e 4.
     largura, altura = imagem.size
     lado_minimo = int(config["lado_minimo_px"])
     if max(largura, altura) < lado_minimo:
@@ -171,7 +156,6 @@ def _preparar_imagem(imagem):
 
     imagem = ImageOps.autocontrast(imagem, cutoff=config["corte_autocontrast"])
     imagem = ImageEnhance.Sharpness(imagem).enhance(config["nitidez"])
-    # Uma borda clara ajuda quando o documento foi fotografado ou recortado rente.
     return ImageOps.expand(imagem, border=int(config["borda_px"]), fill="white")
 
 
@@ -189,23 +173,12 @@ def decodificar_texto(conteudo: bytes) -> str | None:
 
 
 def texto_nativo_permitido() -> bool:
-    """C1: o texto nativo do PDF só entra quando a regra explícita habilita.
-
-    O padrão é desligado: todo PDF é lido como imagem de página. A configuração
-    é lida a cada chamada para que um opt-in do operador valha na requisição
-    seguinte, sem reinício do processo.
-    """
+    """Verifica se a leitura do texto nativo está habilitada."""
     return os.getenv("PDF_TEXTO_NATIVO", "0") == "1"
 
 
-def _ocr_imagem(imagem, idioma=None):
-    """Executa Tesseract. TESSERACT_CMD pode apontar para tesseract.exe no Windows.
-
-    O texto é derivado do próprio `image_to_data` (metade das chamadas do
-    Tesseract: 2 por imagem em vez de 4). Cada chamada tem `timeout=` para
-    evitar que um documento travado prenda o worker para sempre. Idioma,
-    OEM e PSM vêm de config/ocr.json.
-    """
+def _ocr_imagem(imagem, idioma=None, palavras_ocr=None):
+    """Executa o Tesseract e extrai texto e posições."""
     idioma = IDIOMA if idioma is None else idioma
     try:
         import pytesseract
@@ -219,8 +192,6 @@ def _ocr_imagem(imagem, idioma=None):
     if executavel:
         pytesseract.pytesseract.tesseract_cmd = executavel
 
-    # Cada chamada tem timeout e respeita o prazo total da requisição
-    # (TEMPO_TOTAL_OCR), compartilhado por prazo.chamar_tesseract.
     try:
         candidatos = []
         for psm in PSM_CANDIDATOS:
@@ -246,6 +217,8 @@ def _ocr_imagem(imagem, idioma=None):
         candidatos.sort(key=lambda item: item[0], reverse=True)
         extra = candidatos[1][1] if len(candidatos) > 1 else []
         palavras = mesclar_palavras(candidatos[0][1], extra)
+        if palavras_ocr is not None:
+            palavras_ocr.extend(palavras)
         return texto_de_linhas(linhas_de(palavras)).strip()
     except pytesseract.TesseractNotFoundError as erro:
         raise RuntimeError(
@@ -265,7 +238,7 @@ def _ocr_imagem(imagem, idioma=None):
         ) from erro
 
 
-def extrair_texto(caminho, idioma=None):
+def extrair_texto(caminho, idioma=None, *, posicoes_paginas=None):
     """Lê PDFs como imagens; o texto nativo entra só com regra explícita (C1)."""
     idioma = IDIOMA if idioma is None else idioma
     arquivo = Path(caminho)
@@ -294,19 +267,39 @@ def extrair_texto(caminho, idioma=None):
                 raise ValueError(
                     f"PDF tem {total_paginas} páginas; o máximo é {MAX_PAGINAS_OCR}."
                 )
-            # Orçamento agregado: rejeita com geometria só, antes de
-            # rasterizar/OCR qualquer página.
             conferir_orcamento_rasterizacao(pdf.pages)
             for numero, pagina in enumerate(pdf.pages, start=1):
                 verificar_prazo()
                 verificar_tamanho_pagina(pagina, numero)
-                imagem = _preparar_imagem(rasterizar_pagina(pagina))
-                ocr = _ocr_imagem(imagem, idioma).strip()
+                raster = rasterizar_pagina(pagina)
+                imagem = _preparar_imagem(raster)
+                if posicoes_paginas is None:
+                    ocr = _ocr_imagem(imagem, idioma).strip()
+                else:
+                    palavras = []
+                    ocr = _ocr_imagem(imagem, idioma, palavras).strip()
+                    escala_x = raster.width / (imagem.width - 2 * BORDA)
+                    escala_y = raster.height / (imagem.height - 2 * BORDA)
+                    for palavra in palavras:
+                        palavra.update(
+                            x=round((palavra["x"] - BORDA) * escala_x),
+                            y=round((palavra["y"] - BORDA) * escala_y),
+                            largura=round(palavra["largura"] * escala_x),
+                            altura=round(palavra["altura"] * escala_y),
+                        )
+                    posicoes_paginas[numero - 1] = {
+                        "largura": raster.width, "altura": raster.height,
+                        "palavras": palavras_de_valores(palavras),
+                    }
                 partes = [ocr]
                 if nativo_permitido:
                     nativo = (pagina.extract_text() or "").strip()
                     if nativo and nativo not in ocr:
                         partes.insert(0, nativo)
+                    if posicoes_paginas is not None:
+                        posicoes_paginas[numero - 1]["palavras"].extend(
+                            palavras_sem_rotulos(palavras_nativas(pagina))
+                        )
                 texto = "\n".join(parte for parte in partes if parte).strip()
                 if texto:
                     textos.append(f"[Página {numero}]\n{texto}")

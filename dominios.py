@@ -2,9 +2,6 @@
 
 DOMINIOS = ("pessoal", "sensivel", "financeiro", "comportamental")
 
-# Tipos que o detector e as sugestões contextuais podem devolver. Um tipo
-# ainda não mapeado cai em "sensivel": é melhor classificar como mais
-# restritivo do que deixar o dado fora do grupo correto no painel.
 _PESSOAIS = frozenset({
     "CPF",
     "CNPJ",
@@ -24,7 +21,6 @@ _PESSOAIS = frozenset({
     "DATA_NASCIMENTO",
     "REGISTRO_PROFISSIONAL",
     "ESTADO_CIVIL",
-    # Campos de formulário que o extrator rotulado devolve.
     "Idade",
     "Signo",
     "Nome da mãe",
@@ -59,8 +55,6 @@ _SENSIVEIS = frozenset({
     "PLANO_SAUDE",
 })
 
-# Reservado para a futura coleta de dados comportamentais; hoje nada emite
-# esses tipos, mas o painel já sabe onde agrupá-los.
 _COMPORTAMENTAIS = frozenset({
     "COMPORTAMENTAL",
     "LOCALIZACAO",

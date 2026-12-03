@@ -3,8 +3,14 @@ import re
 from presidio_analyzer import AnalyzerEngine, Pattern, PatternRecognizer
 from presidio_analyzer.nlp_engine import NlpEngineProvider
 
-from campos import e_rotulo_conhecido, e_rotulo_sozinho, separar_rotulo
+from campos import (
+    e_rotulo_conhecido,
+    e_rotulo_sozinho,
+    inicio_do_valor,
+    separar_rotulo,
+)
 from ocr import verificar_tamanho_texto
+from layout import estrutura_do_pdf, sugestao_estrutural
 from regex_parser import *
 
 config = {
@@ -112,9 +118,6 @@ reconhecedor_oficio = PatternRecognizer(
 )
 analisador.registry.add_recognizer(reconhecedor_oficio)
 
-# --- P2: os mesmos padrões do regex_parser, para a detecção exigir os dois
-# lados. Cada entidade reutiliza o PADRAO_* literal para regex e Presidio
-# nunca divergirem.
 reconhecedor_telefone = PatternRecognizer(
     supported_entity="BR_TELEFONE",
     supported_language="pt",
@@ -165,8 +168,6 @@ reconhecedor_pix = PatternRecognizer(
 )
 analisador.registry.add_recognizer(reconhecedor_pix)
 
-# Os quatro documentos adicionais usam exatamente os mesmos padrões do
-# regex_parser: a detecção só confirma quando as duas camadas concordam.
 for nome_entidade, padrao, contexto in (
     ("BR_CEP", PADRAO_CEP, ["cep", "endereco", "endereço", "postal", "logradouro"]),
     ("BR_CNH", PADRAO_CNH, ["cnh", "habilitacao", "habilitação", "motorista"]),
@@ -183,8 +184,6 @@ for nome_entidade, padrao, contexto in (
     )
 
 
-# Rótulos de telefone na mesma linha: um número com DDD também pode passar no
-# Luhn quando tem 13 dígitos, então a validação matemática sozinha não basta.
 ROTULO_TELEFONE = re.compile(
     r"telefone|telefonia|celular|fone|phone|whatsapp|\btel\b",
     re.IGNORECASE,
@@ -283,8 +282,6 @@ def analisar_texto(texto: str):
     return resultados_validos
 
 
-# O NER é o modelo local de idioma já instalado: nada sai do servidor e nenhum
-# nome de provedor/modelo é devolvido na resposta da API.
 TIPOS_NER = {"PERSON": "NOME_PESSOA", "LOCATION": "LOCALIZACAO"}
 
 
@@ -293,50 +290,45 @@ def _limpar_entidade_local(
     texto: str,
     inicio: int,
     fim: int,
-) -> str | None:
-    """Extrai só o valor de uma entidade do NER, nunca o rótulo.
-
-    O NER às vezes devolve o nome do campo ("Peso", "Altura"), junta a linha
-    seguinte ("Maria...\\nCPF") ou uma sigla de duas letras. Nada disso é dado
-    suficiente para censurar: o valor é o que sobra depois do rótulo.
-    """
+) -> tuple[str, int] | None:
+    """Extrai só o valor de uma entidade do NER, nunca o rótulo."""
     primeira = (trecho or "").split("\n", 1)[0]
     linha = primeira.strip()
     if not linha:
         return None
 
-    # Um trecho multi-linha é cortado na primeira linha: a linha seguinte pode
-    # ser o rótulo de outro campo, não continuação do nome.
     deslocamento = len(primeira) - len(primeira.lstrip())
     inicio_linha = inicio + deslocamento
     fim_linha = inicio_linha + len(linha)
 
     separado = separar_rotulo(linha)
     if separado is not None:
-        rotulo, valor, _ = separado
-        # Campo conhecido já é tratado pelo extrator de campos; repetir aqui
-        # criaria uma sugestão com o tipo errado.
+        rotulo, linha, corte = separado
         if e_rotulo_conhecido(rotulo):
             return None
-        linha = valor
-    elif e_rotulo_sozinho(linha, texto, inicio_linha, fim_linha):
+        inicio_linha += corte
+
+    inicio_valor = inicio_do_valor(texto, inicio_linha)
+    linha = linha[inicio_valor - inicio_linha:]
+    if e_rotulo_sozinho(linha, texto, inicio_valor, fim_linha):
         return None
 
-    linha = linha.strip(" \t.,;:")
+    sem_prefixo = linha.lstrip(" \t.,;:")
+    inicio_valor += len(linha) - len(sem_prefixo)
+    linha = sem_prefixo.rstrip(" \t.,;:")
     if not re.search(r"[^\W\d_]", linha, re.UNICODE):
         return None
-    # Siglas de duas letras são ambíguas demais para virar sugestão; o campo
-    # rotulado (ex.: "Estado: PE") continua sendo confirmado pelo extrator.
     if len(re.sub(r"[^\w]", "", linha, flags=re.UNICODE)) < 3:
         return None
     if e_rotulo_conhecido(linha):
         return None
-    return linha
+    return linha, inicio_valor
 
 
 def analisar_entidades_locais(texto: str) -> list[dict]:
     """Pessoas e lugares vistos localmente, apenas para revisão humana."""
     verificar_tamanho_texto(texto)
+    estrutura = estrutura_do_pdf(texto)
     resultados = analisador.analyze(
         text=texto,
         language="pt",
@@ -354,10 +346,17 @@ def analisar_entidades_locais(texto: str) -> list[dict]:
         )
         if valor is None:
             continue
+        dado, inicio = valor
+        fim = inicio + len(dado)
+        tipo = TIPOS_NER[resultado.entity_type]
+        if sugestao_estrutural(texto, inicio, fim, tipo, estrutura):
+            continue
         limpas.append(
             {
-                "tipo": TIPOS_NER[resultado.entity_type],
-                "dado": valor,
+                "tipo": tipo,
+                "dado": dado,
+                "inicio": inicio,
+                "fim": fim,
             }
         )
     return limpas

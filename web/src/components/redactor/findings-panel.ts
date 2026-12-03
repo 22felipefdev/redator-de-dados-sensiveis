@@ -74,8 +74,6 @@ export function FindingsPanel({
         grupos.set(dado.dominio, [...(grupos.get(dado.dominio) ?? []), dado]);
     }
 
-    // Com censura no servidor, cada item marcado é um dado a reconfirmar lá —
-    // não uma área de tarja desenhada no navegador.
     const areas = dados.filter((dado) => selecionados.has(dado.id)).length;
     const todosMarcados = dados.length > 0 && dados.every((dado) => selecionados.has(dado.id));
     const sugestoesIa = dados.filter((dado) => dado.origem === 'contexto').length;

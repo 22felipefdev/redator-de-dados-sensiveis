@@ -1,9 +1,4 @@
-"""Prazo total da requisição e timeout de cada chamada ao Tesseract.
-
-Sem isso, uma página travada prende um dos slots do semáforo da API e a
-requisição só termina quando o navegador desiste (90 s). O limite é por
-thread porque as rotas síncronas do FastAPI rodam em thread pool.
-"""
+"""Prazo total da requisição e timeout de cada chamada ao Tesseract."""
 import os
 import threading
 import time
@@ -44,11 +39,7 @@ def verificar() -> None:
 
 
 def chamar_tesseract(funcao, *args, **kwargs):
-    """Chama o Tesseract com timeout e dentro do prazo total restante.
-
-    ``limite`` deixa o chamador escolher o teto por chamada (o OCR de imagens
-    usa ``OCR_TIMEOUT``); ele nunca passa do tempo que sobrou na requisição.
-    """
+    """Chama o Tesseract com timeout e dentro do prazo total restante."""
     verificar()
     limite = float(kwargs.pop("limite", TESSERACT_TIMEOUT))
     prazo = max(0.001, min(limite, restante()))
@@ -57,8 +48,6 @@ def chamar_tesseract(funcao, *args, **kwargs):
     except TypeError as erro:
         if "timeout" not in str(erro).lower():
             raise
-        # pytesseract antigo não aceita timeout: o prazo total ainda impede
-        # que a requisição continue depois de esgotada entre chamadas.
         return funcao(*args, **kwargs)
     except Exception as erro:
         if "timed out" in str(erro).lower():

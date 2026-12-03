@@ -1,6 +1,5 @@
 name: CI
 
-# Ações fixadas por SHA para evitar execução de código de tags mováveis.
 on:
   push:
   pull_request:
@@ -13,17 +12,17 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - name: Checkout
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           persist-credentials: false
 
       - name: Preparar Python
-        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0
         with:
           python-version: "3.13"
 
       - name: Preparar Node
-        uses: actions/setup-node@6044e13b5dc448c55e2357c09f80417699197238 # v6.2.0
+        uses: actions/setup-node@6044e13b5dc448c55e2357c09f80417699197238
         with:
           node-version: "24"
           cache: npm
@@ -50,14 +49,10 @@ jobs:
         run: docker build -t redator-api:ci .
 
       - name: Escanear imagem (HIGH/CRITICAL)
-        uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # v0.36.0
+        uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25
         with:
           image-ref: redator-api:ci
           severity: HIGH,CRITICAL
           exit-code: "1"
           ignore-unfixed: true
-          # O pip publica um SBOM interno com versões vendidas (msgpack,
-          # urllib3, setuptools) que não são as instaladas na aplicação.
-          # A vulnerabilidade real do sistema (libzstd1) é corrigida no
-          # Dockerfile via dist-upgrade, nunca suprimida aqui.
           skip-files: /usr/local/lib/python3.13/site-packages/pip/_vendor/vendor.txt,/usr/local/lib/python3.13/site-packages/pip/_vendor/bom.cdx.json

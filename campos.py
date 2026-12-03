@@ -1,6 +1,6 @@
 import re
 import unicodedata
-# rotulos de valor
+from itertools import islice
 def sem_acento(texto: str) -> str:
     return "".join(
         caractere
@@ -23,7 +23,6 @@ def _limpar_valor(valor: str) -> str:
     valor = re.split(r"\t|\s{2,}|\s+\|\s+", valor)[0]
     return valor.strip(" .;,")
 
-# tipo
 SIGNOS = {
     "aries", "touro", "gemeos", "cancer", "leao", "virgem", "libra",
     "escorpiao", "sagitario", "capricornio", "aquario", "peixes",
@@ -63,12 +62,7 @@ def validar_nome(valor: str) -> bool:
 
 
 def validar_nome_rotulado(valor: str) -> bool:
-    """Nome depois de rótulo explícito ("Nome: Ana"), inclusive uma palavra.
-
-    O separador já indica onde começa o valor; exigir nome completo aqui
-    deixaria nomes de uma palavra sem confirmação. Ainda recusa o próprio
-    rótulo, categorias soltas e valores curtos demais.
-    """
+    """Nome depois de rótulo explícito ("Nome: Ana"), inclusive uma palavra."""
     if not re.fullmatch(r"[A-Za-zÀ-ÿ' .\-]{2,70}", valor):
         return False
     partes = [p for p in re.split(r"\s+", valor) if p]
@@ -146,7 +140,6 @@ CAMPOS = (
     ("NOME_PESSOA", "alto", validar_nome, False,
      ("nome completo", "nome do paciente", "nome do titular", "nome do cliente",
       "nome", "paciente", "titular", "cliente")),
-    # Nome do familiar: só o nome, nunca o rótulo "Mãe"/"Pai".
     ("Nome da mãe", "alto", validar_nome, False,
      ("nome da mae", "mae", "nome materno")),
     ("Nome do pai", "alto", validar_nome, False,
@@ -175,18 +168,14 @@ CAMPOS = (
     ("Profissão", "medio", validar_texto_curto, False, ("profissao", "ocupacao", "cargo")),
 )
 
-# Rótulo normalizado -> (tipo, risco, validador, revisar)
 _INDICE: dict[str, tuple] = {}
 for _tipo, _risco, _validador, _revisar, _sinonimos in CAMPOS:
     for _sinonimo in _sinonimos:
         _INDICE[normalizar_rotulo(_sinonimo)] = (_tipo, _risco, _validador, _revisar)
 
-# Ordem decrescente de tamanho evita que "nome" capture "nome da mae".
 _ROTULOS_ORDENADOS = sorted(_INDICE, key=len, reverse=True)
+_TIPOS_DE_NOME = {"NOME_PESSOA", "Nome da mãe", "Nome do pai"}
 
-# Rótulos que só valem com separador explícito (":", "="). Sem ele, a palavra
-# seguinte pode ser o começo de uma frase ("Paciente compareceu...") e não um
-# valor de formulário; nesses casos a detecção fica com regex/Presidio.
 _SO_COM_SEPARADOR = frozenset({
     "nome completo", "nome do paciente", "nome do titular", "nome do cliente",
     "nome", "paciente", "titular", "cliente",
@@ -198,7 +187,7 @@ _SO_COM_SEPARADOR = frozenset({
 })
 
 _PADRAO_ROTULO_VALOR = re.compile(
-    r"^\s*(?P<rotulo>[^:=]{2,45}?)\s*[:=]\s*(?P<valor>.*?)\s*$"
+    r"^\s*(?P<rotulo>[^:=\t]{2,45}?)[ ]*[:=\t]\s*(?P<valor>.*?)\s*$"
 )
 
 def _tipo_do_rotulo(rotulo: str):
@@ -210,46 +199,41 @@ def _tipo_do_rotulo(rotulo: str):
             return _INDICE[candidato]
     return None
 def _prefixo_rotulado(linha: str):
-    """Maior prefixo da linha que é rótulo conhecido.
-
-    Devolve ``(definição, valor, offset, rótulo)``. Tenta de 6 palavras para 1,
-    então "Tipo sanguíneo O+" vira o rótulo "tipo sanguineo" e o valor "O+",
-    não o rótulo "tipo" e o valor "sanguíneo O+". O separador solto
-    ("Bairro - Centro") não faz parte do valor: o deslocamento já aponta para
-    a primeira letra do dado.
-    """
+    """Maior prefixo da linha que é rótulo conhecido."""
     palavras = list(re.finditer(r"\S+", linha))
     for corte in range(min(6, len(palavras) - 1), 0, -1):
         prefixo = linha[: palavras[corte - 1].end()]
-        # Aqui o rótulo precisa casar inteiro: o corte é no espaço, então um
-        # prefixo mais longo que o rótulo absorveria parte do valor
-        # ("Nome do Pai - Joao" não é o rótulo "nome do pai").
         chave = normalizar_rotulo(prefixo)
         resto = linha[palavras[corte - 1].end():]
         explicito = bool(re.match(r"\s*[-–—:=]", resto))
-        if chave in _SO_COM_SEPARADOR and not explicito:
-            continue
         definicao = _INDICE.get(chave)
-        if definicao is not None:
-            inicio_valor = palavras[corte].start()
-            while inicio_valor < len(linha) and linha[inicio_valor] in " \t-–—:=":
-                inicio_valor += 1
-            return definicao, linha[inicio_valor:], inicio_valor, prefixo.strip()
-    return None, None, None, None
+        if definicao is None:
+            continue
+        inicio_valor = palavras[corte].start()
+        while inicio_valor < len(linha) and linha[inicio_valor] in " \t-–—:=":
+            inicio_valor += 1
+        valor = linha[inicio_valor:]
+        if chave in _SO_COM_SEPARADOR and not explicito:
+            _, repeticao = _retirar_rotulo_repetido(prefixo, valor)
+            if not repeticao:
+                continue
+            explicito = True
+        return definicao, valor, inicio_valor, prefixo.strip(), explicito
+    return None
 
 
-# --- Forma genérica do campo: rótulo + separador + valor -----------------
-# Não é uma lista de rótulos: a forma é que separa "Peso: 20kg" de uma frase.
-# NER e IA usam esta regra para devolver o valor, nunca o rótulo que o nomeia.
-_SEPARADOR_DE_ROTULO = r"(?::|=|–|—|\s[-–—]\s)"
+_SEPARADOR_DE_ROTULO = r"(?:[:=–—\t]|\s[-–—]\s)"
 _PADRAO_ROTULO_GENERICO = re.compile(
-    rf"^\s*(?P<rotulo>[^\n:=\u2013\u2014]{{1,40}}?)\s*"
+    rf"^\s*(?P<rotulo>[^\n:=\t\u2013\u2014]{{1,40}}?)[ ]*"
     rf"(?P<separador>{_SEPARADOR_DE_ROTULO})\s*"
     r"(?P<valor>\S(?:.*?\S)?)\s*$",
     re.DOTALL,
 )
+_PREFIXO_ROTULO_REPETIDO = re.compile(
+    rf"(?P<rotulo>[^\n:=–—]{{1,40}}?)\s*{_SEPARADOR_DE_ROTULO}\s*(?=\S)"
+)
+_ESPACO_HORIZONTAL = re.compile(r"[ \t]+")
 
-# Esquemas de URL têm ":" mas não são campos de formulário.
 _PALAVRAS_DE_ESQUEMA = frozenset({"http", "https", "ftp", "mailto", "www"})
 
 
@@ -269,13 +253,8 @@ def _rotulo_generico_valido(rotulo: str) -> bool:
     return rotulo.casefold() not in _PALAVRAS_DE_ESQUEMA
 
 
-def separar_rotulo(trecho: str):
-    """Devolve ``(rótulo, valor, deslocamento)`` quando há campo no trecho.
-
-    O deslocamento aponta para a primeira letra do valor dentro do trecho.
-    A regra é de forma, não de vocabulário: qualquer rótulo curto seguido de
-    separador explícito serve. É isso que impede o rótulo de virar o dado.
-    """
+def _separar_rotulo_explicito(trecho: str):
+    """Devolve ``(rótulo, valor, deslocamento)`` quando há campo no trecho."""
     encontrado = _PADRAO_ROTULO_GENERICO.match(trecho or "")
     if not encontrado:
         return None
@@ -286,6 +265,70 @@ def separar_rotulo(trecho: str):
     if not valor or valor.startswith("//"):
         return None
     return rotulo, valor, encontrado.start("valor")
+
+
+def _retirar_rotulo_repetido(rotulo: str, valor: str) -> tuple[str, int]:
+    """Retira um rótulo repetido e mantém o deslocamento no texto original."""
+    chave = normalizar_rotulo(rotulo)
+    definicao = _INDICE.get(chave)
+    nome = definicao is not None and definicao[0] in _TIPOS_DE_NOME
+    rotulos = {chave, "nome"} if nome and chave.startswith("nome ") else {chave}
+    limite = len(chave.split())
+    deslocamento = 0
+    while deslocamento < len(valor):
+        repeticao = _PREFIXO_ROTULO_REPETIDO.match(valor, deslocamento)
+        if repeticao and normalizar_rotulo(repeticao.group("rotulo")) in rotulos:
+            deslocamento = repeticao.end()
+            continue
+
+        espacos = _ESPACO_HORIZONTAL.finditer(valor, deslocamento)
+        corte = max(
+            (espaco.end() for espaco in islice(espacos, limite)
+             if normalizar_rotulo(valor[deslocamento:espaco.start()]) in rotulos),
+            default=0,
+        )
+        if not corte or not (
+            nome or (definicao is not None and not definicao[2](valor[deslocamento:])
+                     and definicao[2](valor[corte:]))
+        ):
+            break
+        deslocamento = corte
+    return valor[deslocamento:], deslocamento
+
+
+def separar_rotulo(trecho: str):
+    separado = _separar_rotulo_explicito(trecho)
+    if separado is None:
+        return None
+    rotulo, valor, inicio = separado
+    valor, corte = _retirar_rotulo_repetido(rotulo, valor)
+    return rotulo, valor, inicio + corte
+
+
+def inicio_do_valor(texto: str, inicio: int) -> int:
+    """Limita um achado ao valor quando a linha delimita um campo."""
+    inicio_linha = texto.rfind("\n", 0, inicio) + 1
+    fim_linha = texto.find("\n", inicio)
+    linha = texto[inicio_linha:] if fim_linha < 0 else texto[inicio_linha:fim_linha]
+    separado = _separar_rotulo_explicito(linha)
+    if separado is not None:
+        rotulo, valor, inicio_valor = separado
+    elif prefixo := _prefixo_rotulado(linha):
+        definicao, valor, inicio_valor, rotulo, delimitado = prefixo
+        if not delimitado and not definicao[2](_limpar_valor(valor)):
+            return inicio
+    elif inicio_linha:
+        inicio_anterior = texto.rfind("\n", 0, inicio_linha - 1) + 1
+        anterior = _PADRAO_ROTULO_VALOR.match(texto[inicio_anterior:inicio_linha - 1])
+        if not anterior or anterior.group("valor"):
+            return inicio
+        rotulo = anterior.group("rotulo")
+        valor = linha.lstrip()
+        inicio_valor = len(linha) - len(valor)
+    else:
+        return inicio
+    _, corte = _retirar_rotulo_repetido(rotulo, valor)
+    return max(inicio, inicio_linha + inicio_valor + corte)
 
 
 def e_rotulo_conhecido(trecho: str) -> bool:
@@ -308,8 +351,6 @@ def e_rotulo_sozinho(
     if e_rotulo_conhecido(limpo):
         return True
     if texto is not None and fim is not None:
-        # Rótulo desconhecido: o separador logo depois prova que ele classifica
-        # um campo; o valor está fora do trecho e será tratado separadamente.
         if re.match(r"^\s*(?::|=|–|—|\s[-–—]\s)", texto[fim:fim + 8]):
             return True
     return bool(re.fullmatch(r"[^\n:=–—]{1,40}\s*[:=–—]\s*", limpo))
@@ -331,12 +372,7 @@ def dividir_endereco(valor: str):
     }
 
 def extrair_campos(texto: str) -> list[dict]:
-    """Devolve os campos rotulados com valor, tipo, risco e intervalo.
-
-    A mesma linha é considerada; se o valor estiver vazio, a linha seguinte é
-    usada (formulário empilhado). Coordenadas do OCR não entram aqui: o texto
-    que chega à detecção é a fonte da verdade, inclusive para o gate.
-    """
+    """Devolve os campos rotulados com valor, tipo, risco e intervalo."""
     achados: list[dict] = []
     vistas: set[tuple[str, str]] = set()
 
@@ -347,51 +383,45 @@ def extrair_campos(texto: str) -> list[dict]:
         definicao = (
             _tipo_do_rotulo(encontrado.group("rotulo")) if encontrado else None
         )
-        sem_separador = False
+        delimitado = True
         if definicao is None:
-            definicao, valor_bruto, deslocamento, rotulo = _prefixo_rotulado(
-                texto_linha
-            )
-            if definicao is None:
+            prefixo = _prefixo_rotulado(texto_linha)
+            if prefixo is None:
                 continue
-            sem_separador = True
+            definicao, valor_bruto, deslocamento, rotulo, delimitado = prefixo
         else:
             valor_bruto = encontrado.group("valor")
             deslocamento = encontrado.start("valor")
             rotulo = encontrado.group("rotulo").strip()
         tipo, risco, validador, revisar_padrao = definicao
 
-        # Com separador explícito o valor já está delimitado: "Nome: Ana"
-        # confirma um nome de uma palavra. Sem separador, a validação estrita
-        # continua valendo para não transformar texto corrido em campo.
-        if not sem_separador and tipo in {"NOME_PESSOA", "Nome da mãe", "Nome do pai"}:
+        if delimitado and tipo in _TIPOS_DE_NOME:
             validador = validar_nome_rotulado
-        elif sem_separador and not validador(_limpar_valor(valor_bruto)):
-            continue
 
         valor = _limpar_valor(valor_bruto)
         inicio = linha.start() + deslocamento
-        fim = inicio + len(valor_bruto.rstrip())
         revisar = revisar_padrao
 
-        # Rótulo sem valor: tenta a linha seguinte (formulário empilhado).
-        if not valor and indice + 1 < len(linhas):
+        if delimitado and not valor and indice + 1 < len(linhas):
             seguinte = linhas[indice + 1]
-            texto_seguinte = _limpar_valor(seguinte.group(0))
+            candidato = seguinte.group(0)
+            texto_seguinte = _limpar_valor(candidato)
             if texto_seguinte and ":" not in texto_seguinte and len(texto_seguinte) <= 60:
-                if validador(texto_seguinte):
-                    valor = texto_seguinte
-                    inicio = seguinte.start()
-                    fim = inicio + len(seguinte.group(0).rstrip())
+                valor_bruto, valor = candidato, texto_seguinte
+                inicio = seguinte.start()
 
         if not valor:
             continue
 
-        if not validador(valor):
+        bruto = valor_bruto.lstrip()
+        inicio += len(valor_bruto) - len(bruto)
+        bruto, corte = _retirar_rotulo_repetido(rotulo, bruto)
+        valor = _limpar_valor(bruto)
+        if not valor or not validador(valor):
             continue
+        inicio += corte + bruto.index(valor)
+        fim = inicio + len(valor)
 
-        # Altura, peso e idade são o número; a unidade ("kg", "m", "anos")
-        # fica fora da tarja, que deve cobrir só o dado.
         if tipo in {"Altura", "Peso", "Idade"}:
             numero = re.search(r"\d+(?:[.,]\d+)?", valor)
             if numero:
@@ -404,9 +434,6 @@ def extrair_campos(texto: str) -> list[dict]:
             continue
         vistas.add(chave)
 
-        # Endereço completo que se decompõe NÃO entra inteiro: a tarja dele
-        # cobriria (e esconderia) as tarjas de rua/número/bairro, uma em cima
-        # da outra. As partes são mais precisas e não se sobrepõem.
         partes = dividir_endereco(valor) if tipo == "Endereço" else None
         if not partes:
             achados.append(

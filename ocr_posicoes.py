@@ -1,14 +1,10 @@
-"""Leitura única do OCR para imagens: texto e posições das palavras.
-
-Antes o texto vinha de image_to_string e as posições de outra rodada de
-image_to_data (até 6 chamadas ao Tesseract por imagem). Aqui as duas saídas
-vêm dos mesmos dados, escolhendo o PSM por confiança média como em ocr.py.
-"""
+"""Leitura única do OCR para imagens: texto e posições das palavras."""
 import os
 
 import pytesseract
 from PIL import Image, ImageOps
 
+from layout import linhas_de, mesclar_palavras, texto_de_linhas
 from ocr import (
     BORDA,
     ESCALA_MAXIMA,
@@ -21,7 +17,6 @@ from ocr import (
 )
 from prazo import chamar_tesseract, verificar as verificar_prazo
 
-# Imagens absurdamente grandes travariam o worker antes mesmo do OCR.
 MAX_PIXELS = 25_000_000
 TIMEOUT = float(os.getenv("OCR_TIMEOUT", str(TIMEOUT_PAGINA)))
 
@@ -45,55 +40,6 @@ def _palavras_de(dados, escala):
     return palavras
 
 
-def _sobreposicao_area(a, b):
-    largura = max(
-        0, min(a["x"] + a["largura"], b["x"] + b["largura"]) - max(a["x"], b["x"])
-    )
-    altura = max(
-        0, min(a["y"] + a["altura"], b["y"] + b["altura"]) - max(a["y"], b["y"])
-    )
-    return largura * altura
-
-
-def _mesclar_palavras(base, extra):
-    """Mantém palavras repetidas uma só vez e preserva leituras diferentes."""
-    mescladas = list(base)
-    for palavra in extra:
-        area = max(1, palavra["largura"] * palavra["altura"])
-        repetida = any(
-            palavra["texto"] == existente["texto"]
-            and _sobreposicao_area(palavra, existente)
-            > 0.4 * min(area, existente["largura"] * existente["altura"])
-            for existente in mescladas
-        )
-        if not repetida:
-            mescladas.append(palavra)
-    return mescladas
-
-
-def _linhas_de(palavras):
-    """Agrupa palavras por sobreposição vertical e devolve linhas ordenadas."""
-    linhas = []
-    for palavra in sorted(palavras, key=lambda p: (p["y"] + p["altura"] / 2, p["x"])):
-        topo = palavra["y"]
-        base = topo + palavra["altura"]
-        melhor = None
-        melhor_area = 0
-        for linha in linhas:
-            linha_topo = min(p["y"] for p in linha)
-            linha_base = max(p["y"] + p["altura"] for p in linha)
-            area = max(0, min(base, linha_base) - max(topo, linha_topo))
-            if area > melhor_area:
-                melhor_area = area
-                melhor = linha
-        if melhor is None or melhor_area < palavra["altura"] * 0.5:
-            linhas.append([palavra])
-        else:
-            melhor.append(palavra)
-    linhas.sort(key=lambda linha: min(p["y"] for p in linha))
-    return linhas
-
-
 def analisar_imagem(caminho):
     """Devolve ``{"texto": str, "posicoes": dict}`` da imagem original."""
     executavel = os.getenv("TESSERACT_CMD")
@@ -107,8 +53,6 @@ def analisar_imagem(caminho):
             raise ValueError("imagem grande demais para processamento")
         preparada = _preparar_imagem(imagem)
 
-    # A mesma escala aplicada em _preparar_imagem; usada para voltar às
-    # coordenadas da imagem que o navegador mostra.
     escala = 1.0
     if max(largura, altura) < LADO_MINIMO:
         escala = min(ESCALA_MAXIMA, LADO_MINIMO / max(largura, altura))
@@ -132,23 +76,14 @@ def analisar_imagem(caminho):
         media = sum(confiancas) / len(confiancas) if confiancas else 0.0
         candidatos.append((media, _palavras_de(dados, escala)))
 
-    # O PSM de maior confiança média é a base, mas o outro passe pode ter lido
-    # um número que a base errou (ex.: 764 vs 754). Unir as palavras que não
-    # colidem preserva a localização das duas ocorrências sem inventar texto.
     candidatos.sort(key=lambda item: item[0], reverse=True)
-    palavras = _mesclar_palavras(candidatos[0][1], candidatos[1][1])
-    linhas = _linhas_de(palavras)
+    palavras = mesclar_palavras(candidatos[0][1], candidatos[1][1])
+    linhas = linhas_de(palavras)
 
     palavras_ordenadas = [
         palavra for linha in linhas for palavra in sorted(linha, key=lambda p: p["x"])
     ]
-    texto = "\n".join(
-        " ".join(
-            palavra["texto"]
-            for palavra in sorted(linha, key=lambda p: p["x"])
-        )
-        for linha in linhas
-    )
+    texto = texto_de_linhas(linhas)
 
     return {
         "texto": texto,

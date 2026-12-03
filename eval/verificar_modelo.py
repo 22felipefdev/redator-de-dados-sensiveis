@@ -1,17 +1,4 @@
-r"""Verifica modelo em endpoint compatível com OpenAI sem gastar requisições à toa.
-
-Sem flags: só consulta metadata (chave e catálogo) — zero inferência.
---ping: uma única chamada com `max_tokens=1` para testar roteamento/latência.
---real: uma única chamada com atestado sintético de ~84 palavras, medindo tempo.
-
-Exemplos:
-    .\.venv\Scripts\python.exe eval/verificar_modelo.py
-    .\.venv\Scripts\python.exe eval/verificar_modelo.py --base-url https://generativelanguage.googleapis.com/v1beta/openai/ --modelo gemini-3.5-flash-lite
-    .\.venv\Scripts\python.exe eval/verificar_modelo.py --modelo google/gemini-2.5-flash --ping
-    .\.venv\Scripts\python.exe eval/verificar_modelo.py --modelo google/gemini-2.5-flash --real
-
-A chave vem de IA_API_KEY (ou OPENROUTER_API_KEY, para compatibilidade).
-"""
+"""Verifica modelo em endpoint compatível com OpenAI sem gastar requisições à toa."""
 import argparse
 import sys
 import time

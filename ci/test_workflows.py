@@ -121,8 +121,6 @@ class TesteConfiguracaoDoProxy(unittest.TestCase):
                 self.assertIn(diretiva, bloco)
 
     def test_nginx_config_estruturalmente_valida(self):
-        # O daemon nginx não roda no CI de testes unitários; ao menos garante
-        # chaves balanceadas e toda diretiva terminada por ponto e vírgula.
         conteudo = (RAIZ / "web" / "nginx.conf.template").read_text(encoding="utf-8")
         profundidade = 0
         for linha in conteudo.splitlines():
@@ -177,9 +175,6 @@ class TesteConfiguracaoDoProxy(unittest.TestCase):
         ):
             with self.subTest(zona=zona):
                 self.assertIn(zona, conteudo)
-        # `location /` aparece duas vezes: o redirecionamento do servidor
-        # HTTP e o dos estáticos no servidor TLS. O que tem rate limit é o
-        # último; o primeiro só devolve 301.
         blocos = {
             "location /api/ {": conteudo.index("location /api/ {"),
             "location / {": conteudo.rindex("location / {"),
