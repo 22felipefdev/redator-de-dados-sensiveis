@@ -25,7 +25,7 @@ from ocr import (
 from prazo import chamar_tesseract, verificar as verificar_prazo
 from presidio_detector import analisar_texto
 from regex_parser import QUEBRA_LINHA, extrair_evidencias
-from saude import intervalos_administrativos
+from saude import codigos_cid, intervalos_administrativos
 
 
 # Margem do retângulo preto (~2 pt), equivalente à anterior de 4 px a 144 DPI.
@@ -145,6 +145,7 @@ def _alvos_selecionados(
                 candidatos.add(item.original)
             if item.tipo == "SAUDE":
                 literais.add(_normalizar(item.dado))
+                literais.update(_normalizar(codigo) for codigo in codigos_cid(item.dado))
         elif any(
             not sugestao_estrutural(texto, m.start(), m.end(), tipo, estrutura)
             for m in re.finditer(re.escape(literal), texto)

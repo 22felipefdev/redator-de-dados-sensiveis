@@ -2654,6 +2654,35 @@ def selecao_json(*pares: tuple[str, ...]) -> str:
 
 
 class TesteCensura(unittest.TestCase):
+    def test_atestado_distingue_portador_do_cpf_da_afecao_com_cid_compacto(self):
+        from saude import intervalos_administrativos
+
+        texto = (
+            "Atesto, para os devidos fins, que Pessoa Fictícia, portador de CPF 123.456.789-09, "
+            "foi submetido à consulta,\n"
+            "sendo diagnosticado como portador da afecção CID-X123.\n"
+            "Em decorrência, deverá permanecer afastado de suas atividades laborativas "
+            "por um período de 1\ndia(s), a partir desta data."
+        )
+        r = cliente.post("/api/analisar", files={"arquivo": ("atestado.txt", texto.encode(), "text/plain")})
+        self.assertEqual(r.status_code, 200)
+        itens = r.json()["itens"]
+        self.assertEqual([i["dado"] for i in itens if i["tipo"] == "CPF"], ["123.456.789-09"])
+        self.assertEqual([i["dado"] for i in itens if i["tipo"] == "SAUDE"], [
+            "sendo diagnosticado como portador da afecção CID-X123",
+        ])
+        self.assertEqual([texto[a:b] for a, b in intervalos_administrativos(texto)], [
+            "afastado de suas atividades laborativas por um período de 1\ndia(s)",
+        ])
+        alvos, literais, _, _ = censura._alvos_selecionados(texto, itens)
+        self.assertTrue(censura._sobrou("X123", alvos, literais))
+
+    def test_cid_rotulado_preserva_grafia_compacta_e_leitura_ocr(self):
+        for codigo in ("X123", "X12.3", "XO23"):
+            with self.subTest(codigo=codigo):
+                relatorio = identificar_dados_sensiveis(f"Atestado\nCID-{codigo}.")
+                self.assertEqual([(i.tipo, i.dado) for i in relatorio.itens], [("SAUDE", codigo)])
+
     def test_atestado_detecta_detalhes_clinicos_sem_ia(self):
         texto = (
             "ATESTADO MÉDICO\n"

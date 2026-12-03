@@ -13,7 +13,7 @@ _DOCUMENTO = re.compile(
     r"laudo[ \t]+(?:m[ée]dico|ocupacional)\b|aso\b)",
     re.IGNORECASE | re.MULTILINE,
 )
-_ATESTO = re.compile(r"^[ \t]*(?:atesto|certifico)[ \t]+que\b", re.I | re.M)
+_ATESTO = re.compile(r"^[ \t]*(?:atesto|certifico)(?:[ \t]*,[^,\r\n]{1,60},)?[ \t]+que\b", re.I | re.M)
 
 _CARDINAL = (
     r"um|uma|dois|duas|tr[êe]s|quatro|cinco|seis|sete|oito|nove|dez|onze|doze|treze|"
@@ -22,12 +22,16 @@ _CARDINAL = (
 )
 _EXTENSO = rf"(?:{_CARDINAL})(?:\s+e\s+(?:{_CARDINAL}))*"
 _QUANTIDADE = rf"(?:[0-9]+(?:\s*\({_EXTENSO}\))?|{_EXTENSO}(?:\s*\([0-9]+\))?)"
-_DIAS = rf"{_QUANTIDADE}\s+dias?\b"
-_ATIVIDADES = r"(?:\s+(?:da[s]?|do|de)\s+(?:suas?\s+|seu\s+)?(?:trabalho|atividades(?:\s+laborais)?|servi[çc]o))?"
+_DIAS = rf"{_QUANTIDADE}\s+dia(?:s|\(s\))?(?!\w)"
+_ATIVIDADES = (
+    r"(?:\s+(?:das?|do|de)\s+(?:suas?\s+|seu\s+)?"
+    r"(?:trabalho|atividades(?:\s+labor(?:ais|ativas))?|servi[çc]o))?"
+)
+_PERIODO = r"(?:(?:por|durante)(?:\s+(?:um|o)\s+per[íi]odo\s+de)?|pelo\s+per[íi]odo\s+de)"
 _AFASTAMENTO = re.compile(
     rf"\b(?:(?:(?:prazo|per[íi]odo)\s+de\s+)?afastamento{_ATIVIDADES}"
-    rf"\s*[:=–—-]?\s*(?:(?:por|de|durante|pelo\s+per[íi]odo\s+de)\s+)?{_DIAS}|"
-    rf"(?:afastad[oa]|(?:se\s+)?afastar(?:-se)?|dispensad[oa]){_ATIVIDADES}\s+por\s+{_DIAS}|"
+    rf"\s*[:=–—-]?\s*(?:(?:de|{_PERIODO})\s+)?{_DIAS}|"
+    rf"(?:afastad[oa]|(?:se\s+)?afastar(?:-se)?|dispensad[oa]){_ATIVIDADES}\s+{_PERIODO}\s+{_DIAS}|"
     rf"(?:(?:e\s+)?(?:necessita|precisa)\s+de\s+)?{_DIAS}\s+de\s+afastamento{_ATIVIDADES}|"
     rf"(?:dias\s+de\s+afastamento|afastamento\s*\(dias\))\s*[:=\t]\s*{_QUANTIDADE}\b)",
     re.IGNORECASE,
@@ -51,20 +55,28 @@ _CAMPO_CLINICO = re.compile(
     re.IGNORECASE | re.MULTILINE,
 )
 _RELATO_CLINICO = re.compile(
-    r"\b(?:diagnosticad[oa]\s+(?:com|de)|(?:com\s+)?diagn[óo]stico\s+de|"
-    r"(?:portador(?:a)?|acometid[oa])\s+(?:de|por)|(?:apresentar?|relata)\s+(?:quadro\s+de\s+)?|"
+    r"\b(?:(?P<afec>(?:(?:sendo\s+)?diagnosticad[oa]\s+como\s+)?"
+    r"portador(?:a)?\s+d[aeo]\s+(?:af[eé]?[cç]{1,2}[ãa]o|doen[çc]a|patologia|condi[çc][ãa]o))|"
+    r"diagnosticad[oa]\s+(?:com|de|como\s+portador(?:a)?\s+de)|(?:com\s+)?diagn[óo]stico\s+de|"
+    r"(?:portador(?:a)?|acometid[oa])\s+(?:de|por)"
+    r"(?!\s+(?:(?:CPF|CNS|RG|CNPJ|CNH|documento|carteira)\b|\d))|"
+    r"(?:apresentar?|relata)(?:\s+quadro\s+de)?|"
     r"(?:paciente|examinand[oa])\s+(?:encontra-se\s+)?com|"
-    r"(?:por (?:motivo|quadro) de|em raz[ãa]o de|devido\s+a))\s*",
+    r"(?:por (?:motivo|quadro) de|em raz[ãa]o de|devido\s+a))\b\s*",
     re.IGNORECASE,
 )
 # Atrás do rótulo CID, aceita um glifo ilegível no lugar da letra inicial.
 # A saída conserva a leitura literal para localizar os pixels correspondentes.
-_CODIGO = r"(?:[A-Z0-9|()][0-9]{2}|[A-Z0-9][A-Z][0-9][A-Z0-9])(?:\.[A-Z0-9]{1,4})?"
+_CODIGO = (
+    r"(?=[A-Z0-9|().]*[0-9])(?:[A-Z0-9|()][0-9OIL]{2}(?:[0-9OIL]|\.[A-Z0-9]{1,4})?"
+    r"|[A-Z0-9][A-Z][0-9][A-Z0-9](?:\.[A-Z0-9]{1,4})?)"
+)
 _CID = re.compile(
     rf"\bCID(?:[ \t]*[-–]?[ \t]*(?:10|11)\b)?[ \t]*[:=–—-]?[ \t]*"
     rf"(?P<codigo>{_CODIGO}(?:[ \t]*[,/+][ \t]*{_CODIGO})*)(?!\w|\.\w)",
     re.IGNORECASE,
 )
+_CID_APOS_RELATO = re.compile(r"[ \t,;]*" + _CID.pattern, re.IGNORECASE)
 _OUTRA_CLAUSULA = (
     r"(?:[,;]|\be\b)?[ \t]+"
     r"(?=(?:CID|necessita|precisa|recomendo|dever[áa]|deve|ficar[áa]|encontra-se|est[áa])\b)"
@@ -73,6 +85,11 @@ _FIM_RELATO = re.compile(r"\r?\n|;|\.(?=\s|$)|" + _OUTRA_CLAUSULA, re.IGNORECASE
 _FIM_CAMPO = re.compile(
     r"\r?\n|[;.][ \t]*(?=[^\r\n;:.]{2,38}[:=\t])|" + _OUTRA_CLAUSULA, re.IGNORECASE,
 )
+
+
+def codigos_cid(texto: str):
+    """Devolve a leitura literal de cada código precedido pelo rótulo CID."""
+    return (m.group("codigo") for m in _CID.finditer(texto))
 
 
 def intervalos_administrativos(texto: str) -> list[tuple[int, int]]:
@@ -112,6 +129,12 @@ def extrair_dados_clinicos(texto: str, administrativos: list[tuple[int, int]]):
             inicio = marcador.end()
             limite = fim_clinico.search(texto, inicio)
             fim = limite.start() if limite else len(texto)
+            if marcador.groupdict().get("afec"):
+                # O CID imediatamente após a descrição também pertence à cláusula.
+                codigo = _CID_APOS_RELATO.match(texto, fim)
+                if codigo:
+                    fim = codigo.end()
+                inicio = marcador.start()
             if "\n" in marcador.group() and separar_rotulo(texto[inicio:fim]):
                 continue
             spans.add((inicio, fim))
