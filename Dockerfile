@@ -20,7 +20,7 @@ RUN python -m pip install --no-cache-dir --require-hashes -r requirements.lock.t
 # Código explícito: somente os módulos usados pela API entram na imagem.
 COPY api.py auditoria.py campos.py censura.py conhecimento_lgpd.py detector.py \
      dominios.py ia_contexto.py layout.py ocr.py ocr_posicoes.py perfis.py prazo.py \
-     presidio_detector.py regex_parser.py test_api.py ./
+     presidio_detector.py regex_parser.py saude.py test_api.py ./
 COPY knowledge/lgpd.json ./knowledge/lgpd.json
 COPY config/ocr.json ./config/ocr.json
 

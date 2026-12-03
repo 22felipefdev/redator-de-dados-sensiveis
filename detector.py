@@ -3,6 +3,7 @@ from dataclasses import dataclass, field
 
 from campos import extrair_campos
 from regex_parser import *
+from saude import extrair_dados_clinicos, intervalos_administrativos
 
 
 # Tipos fixos: a classificação não depende mais de modelo externo. A ordem
@@ -246,6 +247,16 @@ def identificar_dados_sensiveis(
             )
         )
 
+    administrativos = intervalos_administrativos(texto)
+    for inicio, fim in extrair_dados_clinicos(texto, administrativos):
+        dado = texto[inicio:fim]
+        chave = _chave_revisao(dado)
+        if chave not in ja_confirmados:
+            ja_confirmados.add(chave)
+            relatorio.itens.append(ItemSensivel(
+                dado=dado, tipo="SAUDE", risco="alto", inicio=inicio, fim=fim,
+            ))
+
     if com_revisar:
         # Importe tardio: o baseline e a censura não pagam pelo NER.
         from presidio_detector import analisar_entidades_locais
@@ -254,7 +265,7 @@ def identificar_dados_sensiveis(
             _chave_revisao(valor) for item in relatorio.itens
             for valor in (item.dado, item.original) if valor
         }
-        spans_confirmados = [
+        spans_confirmados = administrativos + [
             (item.inicio, item.fim) for item in relatorio.itens
             if item.inicio is not None and item.fim is not None
         ]

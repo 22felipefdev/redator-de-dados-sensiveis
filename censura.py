@@ -25,6 +25,7 @@ from ocr import (
 from prazo import chamar_tesseract, verificar as verificar_prazo
 from presidio_detector import analisar_texto
 from regex_parser import QUEBRA_LINHA, extrair_evidencias
+from saude import intervalos_administrativos
 
 
 # Margem do retângulo preto (~2 pt), equivalente à anterior de 4 px a 144 DPI.
@@ -124,10 +125,17 @@ def _alvos_selecionados(
     modos: list[str] = []
     tipos: list[str] = []
     estrutura = estrutura_do_pdf(texto)
+    administrativos = intervalos_administrativos(texto)
     for selecao in itens:
         modo = selecao.get("modo", "remover")
         tipo = selecao.get("tipo", "")
         literal = selecao["dado"]
+        if administrativos and any(
+            m.start() < fim and inicio < m.end()
+            for m in re.finditer(r"(?<!\w)" + re.escape(literal) + r"(?!\w)", texto, re.IGNORECASE)
+            for inicio, fim in administrativos
+        ):
+            raise CensuraNaoVerificadaError("A seleção inclui prazo de afastamento ou aptidão para o trabalho.")
         item = confirmados.get(chave_do_achado(tipo, literal))
         if item is None:
             item = _confirmar_selecao_com_rotulo(texto, literal, tipo, relatorio.itens)
@@ -135,21 +143,24 @@ def _alvos_selecionados(
             candidatos = {item.dado}
             if item.original:
                 candidatos.add(item.original)
-            alvos.append(_variantes(candidatos))
-            modos.append(modo)
-            tipos.append(tipo)
-            continue
-        if not any(
+            if item.tipo == "SAUDE":
+                literais.add(_normalizar(item.dado))
+        elif any(
             not sugestao_estrutural(texto, m.start(), m.end(), tipo, estrutura)
             for m in re.finditer(re.escape(literal), texto)
         ):
+            candidatos = {literal}
+            literais.add(_normalizar(literal))
+        else:
             raise CensuraNaoVerificadaError(
                 "Um item selecionado não pôde ser localizado no arquivo."
             )
-        alvos.append(_variantes({literal}))
+        alternativas = _variantes(candidatos)
+        if any(_ocorrencias(texto[a:b], alternativas) for a, b in administrativos):
+            raise CensuraNaoVerificadaError("A seleção coincide com prazo de afastamento ou aptidão.")
+        alvos.append(alternativas)
         modos.append(modo)
         tipos.append(tipo)
-        literais.add(_normalizar(literal))
     return alvos, literais, modos, tipos
 
 

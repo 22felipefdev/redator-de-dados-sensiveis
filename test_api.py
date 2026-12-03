@@ -2654,6 +2654,44 @@ def selecao_json(*pares: tuple[str, ...]) -> str:
 
 
 class TesteCensura(unittest.TestCase):
+    def test_atestado_detecta_detalhes_clinicos_sem_ia(self):
+        texto = (
+            "ATESTADO MÉDICO\n"
+            "Diagnóstico: Asma; rinite; CID J45.9.\nCID: )20.9.\n"
+            "Medicação: Inalação por 7 dias.\n"
+            "Afastamento: 3 (três) dias.\n"
+        )
+        with patch.object(api, "IA_CONTEXTO", False):
+            resposta = cliente.post(
+                "/api/analisar", files={"arquivo": ("atestado.txt", texto.encode(), "text/plain")},
+            )
+        self.assertEqual(resposta.status_code, 200)
+        itens = resposta.json()["itens"]
+        self.assertEqual({item["dado"] for item in itens}, {"Asma; rinite", "J45.9", ")20.9", "Inalação por 7 dias"})
+        self.assertTrue(all(item["dominio"] == "sensivel" and item["selecionar_por_padrao"] for item in itens))
+
+    def test_prazo_e_aptidao_em_selecao_antiga_sao_protegidos(self):
+        for texto, trecho in (
+            ("Atesto que o paciente apresenta bronquite e necessita de três dias de afastamento.",
+             "bronquite e necessita de três dias de afastamento"),
+            ("AVALIAÇÃO OCUPACIONAL\nConclusão: Inapta para a função em razão de dor persistente.",
+             "Inapta para a função em razão de dor persistente"),
+        ):
+            with self.subTest(trecho=trecho), self.assertRaises(censura.CensuraNaoVerificadaError):
+                censura._alvos_selecionados(texto, [{"dado": trecho, "tipo": "SAUDE"}])
+
+    def test_sugestao_ampla_da_ia_preserva_conclusao_e_prazo(self):
+        for trecho, clinico in (
+            ("falta de ar e necessita de 3 dias de afastamento", "falta de ar"),
+            ("Inapta para a função, dor persistente", "dor persistente"),
+        ):
+            texto = "AVALIAÇÃO MÉDICA\n" + trecho
+            with self.subTest(trecho=trecho):
+                resultado = ia_contexto._validar([ia_contexto.SugestaoContexto(
+                    trecho=trecho, inicio=texto.index(trecho), fim=len(texto),
+                    categoria="SAUDE", contexto_presidio=["MÉDICA"], confianca=0.93,
+                )], texto)
+                self.assertEqual([item["trecho"] for item in resultado], [clinico])
     def setUp(self):
         # Vários casos usam PDF 100% nativo; o C1 exige a regra explícita.
         ambiente = patch.dict(os.environ, {"PDF_TEXTO_NATIVO": "1"})

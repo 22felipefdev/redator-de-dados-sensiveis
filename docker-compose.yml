@@ -48,6 +48,7 @@ services:
       - ./prazo.py:/app/prazo.py:ro
       - ./presidio_detector.py:/app/presidio_detector.py:ro
       - ./regex_parser.py:/app/regex_parser.py:ro
+      - ./saude.py:/app/saude.py:ro
       - ./test_api.py:/app/test_api.py:ro
       - ./campos.py:/app/campos.py:ro
       - ./layout.py:/app/layout.py:ro

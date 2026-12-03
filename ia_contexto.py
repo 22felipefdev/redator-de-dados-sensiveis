@@ -21,6 +21,7 @@ from openai import OpenAI
 
 from campos import e_rotulo_sozinho, inicio_do_valor, separar_rotulo
 from layout import estrutura_do_pdf, sugestao_estrutural
+from saude import intervalos_administrativos, restantes
 
 logger = logging.getLogger(__name__)
 
@@ -232,6 +233,8 @@ def _validar(
     validadas = []
     vistas = set()
     estrutura = estrutura_do_pdf(texto)
+    administrativos = intervalos_administrativos(texto)
+    excluir = sorted(administrativos + list(spans_confirmados)) if administrativos else []
 
     for sugestao in sorted(sugestoes, key=lambda item: item.inicio):
         # A IA às vezes devolve "Bairro: Centro" ou "Peso - 59". Sem cortar o
@@ -262,9 +265,8 @@ def _validar(
             continue
         # O que o modelo viu mascarado não pode virar sugestão: o dado já
         # foi decidido por regex/Presidio e nunca é pré-marcado pela IA.
-        if _sobrepoe(inicio, fim, spans_confirmados):
+        if not administrativos and _sobrepoe(inicio, fim, spans_confirmados):
             continue
-        trecho = texto[inicio:fim]
         if sugestao.confianca < CONFIANCA_MINIMA:
             continue
 
@@ -276,19 +278,27 @@ def _validar(
         if not contexto:
             continue
 
-        chave = (inicio, fim, sugestao.categoria)
-        if chave in vistas:
-            continue
-        vistas.add(chave)
+        for a, b in restantes(inicio, fim, excluir):
+            trecho = texto[a:b]
+            if (a, b) != (inicio, fim):
+                trecho = trecho.strip(" \t\r\n,;–—")
+                if not re.search(r"[^\W\d_]", trecho) or trecho.casefold() in {"e", "ou", "de", "por"}:
+                    continue
+                a = texto.index(trecho, a, b)
+                b = a + len(trecho)
+            chave = (a, b, sugestao.categoria)
+            if chave in vistas:
+                continue
+            vistas.add(chave)
 
-        validadas.append({
-            "trecho": trecho,
-            "inicio": inicio,
-            "fim": fim,
-            "categoria": sugestao.categoria,
-            "contexto_presidio": contexto,
-            "confianca": sugestao.confianca,
-        })
+            validadas.append({
+                "trecho": trecho,
+                "inicio": a,
+                "fim": b,
+                "categoria": sugestao.categoria,
+                "contexto_presidio": contexto,
+                "confianca": sugestao.confianca,
+            })
         if len(validadas) >= MAX_SUGESTOES:
             break
 
@@ -355,6 +365,9 @@ def _consultar(
                    rótulos, cabeçalhos ou assinaturas dentro do "trecho", como "Descrição do
                    diagnóstico", "Prescrição" ou "Assinatura do médico". Não devolva só o nome
                    do medicamento, a sigla ou um pedaço da frase.
+                   Em atestados e avaliações ocupacionais, deixe visíveis os dias de
+                   afastamento e a conclusão de aptidão para o trabalho. Sugira apenas
+                   o trecho clínico, como doença, CID, sintomas ou tratamento.
                 6. Use somente uma destas categorias, em maiúsculas:
                    NOME_PESSOA, ENDERECO, SAUDE, RELIGIAO, POLITICA, SINDICATO, SEXUALIDADE,
                    ORIENTACAO_SEXUAL, PLANEJAMENTO_FAMILIAR, GENETICO_BIOMETRICO, ETNIA_RACA,

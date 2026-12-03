@@ -54,6 +54,7 @@ from perfis import PERFIS, publicos, validar_niveis
 from ocr_posicoes import analisar_imagem
 import prazo
 from presidio_detector import analisar_texto
+from saude import MAX_TAMANHO_DADO
 from regex_parser import (
     PADRAO_CNPJ,
     PADRAO_CNPJ_RUIDOSO,
@@ -230,7 +231,6 @@ async def auditoria_da_requisicao(request: Request, call_next):
 EXTENSOES_ACEITAS = EXTENSOES_TEXTO | EXTENSOES_IMAGEM | {".pdf"}
 TAMANHO_MAXIMO = 20 * 1024 * 1024  # 20 MiB
 MAX_ITENS_CENSURA = max(1, int(os.getenv("MAX_ITENS_CENSURA", "500")))
-MAX_TAMANHO_DADO = max(1, int(os.getenv("MAX_TAMANHO_DADO", "200")))
 TEMP_TTL_SEGUNDOS = max(3600, int(os.getenv("TEMP_TTL_SEGUNDOS", "86400")))
 LIMPEZA_INTERVALO_SEGUNDOS = max(
     60, int(os.getenv("LIMPEZA_INTERVALO_SEGUNDOS", "3600"))
