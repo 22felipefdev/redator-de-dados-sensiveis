@@ -20,6 +20,7 @@ import instructor
 from openai import OpenAI
 
 from campos import e_rotulo_sozinho, inicio_do_valor, separar_rotulo
+from layout import estrutura_do_pdf, sugestao_estrutural
 
 logger = logging.getLogger(__name__)
 
@@ -230,6 +231,7 @@ def _validar(
     """Descarta sugestão que não seja cópia literal ou que repita um confirmado."""
     validadas = []
     vistas = set()
+    estrutura = estrutura_do_pdf(texto)
 
     for sugestao in sorted(sugestoes, key=lambda item: item.inicio):
         # A IA às vezes devolve "Bairro: Centro" ou "Peso - 59". Sem cortar o
@@ -255,6 +257,8 @@ def _validar(
         # limites gerais antes de transformar sugestão em item selecionável.
         fim = _limitar_a_bloco(texto, inicio, fim)
         if fim <= inicio:
+            continue
+        if sugestao_estrutural(texto, inicio, fim, sugestao.categoria, estrutura):
             continue
         # O que o modelo viu mascarado não pode virar sugestão: o dado já
         # foi decidido por regex/Presidio e nunca é pré-marcado pela IA.

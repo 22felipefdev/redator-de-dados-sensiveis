@@ -10,6 +10,7 @@ from campos import (
     separar_rotulo,
 )
 from ocr import verificar_tamanho_texto
+from layout import estrutura_do_pdf, sugestao_estrutural
 from regex_parser import *
 
 config = {
@@ -347,6 +348,7 @@ def _limpar_entidade_local(
 def analisar_entidades_locais(texto: str) -> list[dict]:
     """Pessoas e lugares vistos localmente, apenas para revisão humana."""
     verificar_tamanho_texto(texto)
+    estrutura = estrutura_do_pdf(texto)
     resultados = analisador.analyze(
         text=texto,
         language="pt",
@@ -365,12 +367,16 @@ def analisar_entidades_locais(texto: str) -> list[dict]:
         if valor is None:
             continue
         dado, inicio = valor
+        fim = inicio + len(dado)
+        tipo = TIPOS_NER[resultado.entity_type]
+        if sugestao_estrutural(texto, inicio, fim, tipo, estrutura):
+            continue
         limpas.append(
             {
-                "tipo": TIPOS_NER[resultado.entity_type],
+                "tipo": tipo,
                 "dado": dado,
                 "inicio": inicio,
-                "fim": inicio + len(dado),
+                "fim": fim,
             }
         )
     return limpas

@@ -1,6 +1,43 @@
+import re
 from statistics import median
 
-from campos import e_rotulo_conhecido
+from campos import e_rotulo_conhecido, inicio_do_valor
+
+
+MARCADOR_PAGINA = re.compile(r"^\[Página (\d+)\][ \t]*\r?\n", re.MULTILINE)
+_CONTADOR_DE_PAGINA = re.compile(r"(?<!\w)p[áa]gina\s+\d+(?:\s*(?:de|/)\s*\d+)?$", re.I)
+
+
+def estrutura_do_pdf(texto: str) -> tuple[list[tuple[int, int]], list[tuple[int, int]]]:
+    """Localiza paginação e títulos iniciais sem alterar o texto ou seus índices."""
+    marcadores = list(MARCADOR_PAGINA.finditer(texto))
+    paginacao = [marcador.span() for marcador in marcadores]
+    titulos = []
+    for indice, marcador in enumerate(marcadores):
+        limite = marcadores[indice + 1].start() if indice + 1 < len(marcadores) else len(texto)
+        corpo = texto[marcador.end():limite].rstrip()
+        titulo = corpo.split("\n", 1)[0].rstrip()
+        if titulo.isupper() and len(titulo.split()) >= 3 and not re.search(r"[\d\t:=]", titulo):
+            titulos.append((marcador.end(), marcador.end() + len(titulo)))
+
+        rodape = corpo.rsplit("\n", 1)[-1]
+        inicio_rodape = marcador.end() + len(corpo) - len(rodape)
+        contador = _CONTADOR_DE_PAGINA.search(rodape)
+        if contador and inicio_do_valor(texto, inicio_rodape) == inicio_rodape:
+            paginacao.append((inicio_rodape + contador.start(), inicio_rodape + contador.end()))
+    return paginacao, titulos
+
+
+def sugestao_estrutural(texto, inicio, fim, tipo, estrutura) -> bool:
+    """Descarta paginação e fragmentos de título confundidos com lugares."""
+    paginacao, titulos = estrutura
+    if any(a <= inicio < fim <= b for a, b in paginacao):
+        return True
+    return (
+        tipo in {"LOCALIZACAO", "ENDERECO"}
+        and len(texto[inicio:fim].split()) == 1
+        and any(a <= inicio < fim <= b for a, b in titulos)
+    )
 
 
 def palavras_de_dados(dados, escala=1.0, borda=0):

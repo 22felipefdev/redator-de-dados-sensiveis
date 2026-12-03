@@ -10,7 +10,7 @@ from PIL import Image, ImageDraw, ImageFont, ImageOps
 
 from campos import inicio_do_valor, separar_rotulo
 from detector import ItemSensivel, identificar_dados_sensiveis
-from layout import palavras_sem_rotulos
+from layout import MARCADOR_PAGINA, estrutura_do_pdf, palavras_sem_rotulos, sugestao_estrutural
 from ocr import (
     IDIOMA,
     PSM_DETECCAO,
@@ -122,6 +122,7 @@ def _alvos_selecionados(
     literais: set[str] = set()
     modos: list[str] = []
     tipos: list[str] = []
+    estrutura = estrutura_do_pdf(texto)
     for selecao in itens:
         modo = selecao.get("modo", "remover")
         tipo = selecao.get("tipo", "")
@@ -137,7 +138,10 @@ def _alvos_selecionados(
             modos.append(modo)
             tipos.append(tipo)
             continue
-        if literal not in texto:
+        if not any(
+            not sugestao_estrutural(texto, m.start(), m.end(), tipo, estrutura)
+            for m in re.finditer(re.escape(literal), texto)
+        ):
             raise CensuraNaoVerificadaError(
                 "Um item selecionado não pôde ser localizado no arquivo."
             )
@@ -249,12 +253,9 @@ def _pagina_em_branco(imagem: Image.Image) -> bool:
     return ImageOps.grayscale(imagem).getextrema()[0] >= 250
 
 
-_MARCADOR_PAGINA = re.compile(r"\[Página (\d+)\]\s*\n")
-
-
 def _textos_por_pagina(texto: str) -> dict[int, str]:
     """Separa o texto extraído pelos marcadores `[Página N]` do OCR."""
-    marcadores = list(_MARCADOR_PAGINA.finditer(texto))
+    marcadores = list(MARCADOR_PAGINA.finditer(texto))
     paginas = {}
     for indice, marcador in enumerate(marcadores):
         fim = (

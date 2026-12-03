@@ -4218,6 +4218,28 @@ class TesteCampoDeRevisao(unittest.TestCase):
 
     TEXTO = b"Ana Souza mora em Salvador."
 
+    def test_paginacao_e_titulo_nao_viram_localizacao(self):
+        from types import SimpleNamespace
+        from presidio_detector import analisar_entidades_locais
+
+        texto = "[Página 1]\nFORMULÁRIO DE REGISTROS\nVisita a Registros.\nDOCUMENTO Página 1"
+        trechos = list(re.finditer(r"Página|REGISTROS|Registros", texto))
+        entidades = [
+            SimpleNamespace(entity_type="LOCATION", start=m.start(), end=m.end())
+            for m in trechos
+        ]
+        with patch("presidio_detector.analisador.analyze", return_value=entidades):
+            revisao = analisar_entidades_locais(texto)
+        self.assertEqual([(i["dado"], i["inicio"]) for i in revisao], [
+            ("Registros", texto.index("Registros")),
+        ])
+
+    def test_censura_recusa_sugestao_antiga_de_paginacao_ou_titulo(self):
+        texto = "[Página 1]\nFORMULÁRIO DE REGISTROS\nTexto sem campos.\nDOCUMENTO Página 1"
+        for dado in ("Página", "REGISTROS"):
+            with self.subTest(dado=dado), self.assertRaises(censura.CensuraNaoVerificadaError):
+                censura._alvos_selecionados(texto, [{"tipo": "LOCALIZACAO", "dado": dado}])
+
     def _analisar(self):
         return cliente.post(
             "/api/analisar",
