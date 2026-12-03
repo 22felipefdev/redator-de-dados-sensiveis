@@ -80,25 +80,26 @@ def mesclar_palavras(base, extra):
     return mescladas
 
 def linhas_de(palavras):
+    """Agrupa palavras pela sobreposição vertical."""
     linhas = []
     for palavra in sorted(palavras, key=lambda p: (p["y"] + p["altura"] / 2, p["x"])):
         topo = palavra["y"]
         base = topo + palavra["altura"]
         melhor = None
         melhor_area = 0
-        for linha in linhas:
-            linha_topo = min(p["y"] for p in linha)
-            linha_base = max(p["y"] + p["altura"] for p in linha)
+        for indice, (linha_topo, linha_base, _) in enumerate(linhas):
             area = max(0, min(base, linha_base) - max(topo, linha_topo))
             if area > melhor_area:
                 melhor_area = area
-                melhor = linha
+                melhor = indice
         if melhor is None or melhor_area < palavra["altura"] * 0.5:
-            linhas.append([palavra])
+            linhas.append((topo, base, [palavra]))
         else:
-            melhor.append(palavra)
-    linhas.sort(key=lambda linha: min(p["y"] for p in linha))
-    return linhas
+            linha_topo, linha_base, linha = linhas[melhor]
+            linha.append(palavra)
+            linhas[melhor] = (min(topo, linha_topo), max(base, linha_base), linha)
+    linhas.sort(key=lambda linha: linha[0])
+    return [palavras_da_linha for _, _, palavras_da_linha in linhas]
 
 
 def separar_colunas(linhas):

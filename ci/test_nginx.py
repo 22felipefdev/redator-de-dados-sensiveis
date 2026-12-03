@@ -237,21 +237,25 @@ class TesteRequisicaoRealNoProxy(unittest.TestCase):
         """Sobe backend falso + proxy e devolve a conexão TLS do proxy."""
         temporario = _diretorio_de_certs()
         self.addCleanup(lambda: _remover(temporario))
-        cadeia, _ = _certificado(temporario)
+        cadeia, chaveiro = _certificado(temporario)
+        config_backend = temporario / "backend.conf"
+        config_proxy = temporario / "proxy.conf"
 
-        (temporario / "backend.conf").write_text(
+        config_backend.write_text(
             "server {\n"
             "    listen 8000;\n"
             "    location / { return 200 'ok'; }\n"
             "}\n",
             encoding="utf-8",
         )
-        (temporario / "proxy.conf").write_text(
+        config_proxy.write_text(
             configuracao_renderida(
                 API_AUTH_TOKEN="token-de-teste", PORTA_HTTPS=porta_https
             ),
             encoding="utf-8",
         )
+        for arquivo in (cadeia, chaveiro, config_backend, config_proxy):
+            arquivo.chmod(0o644)
 
         if _docker("network", "create", self.rede).returncode != 0:
             raise unittest.SkipTest("não foi possível criar a rede do teste")
@@ -267,7 +271,7 @@ class TesteRequisicaoRealNoProxy(unittest.TestCase):
             "--network-alias",
             "api",
             "-v",
-            f"{temporario / 'backend.conf'}:/etc/nginx/conf.d/default.conf:ro",
+            f"{config_backend}:/etc/nginx/conf.d/default.conf:ro",
             self.imagem,
         )
         if criado.returncode != 0:
@@ -286,7 +290,7 @@ class TesteRequisicaoRealNoProxy(unittest.TestCase):
             "-p",
             "127.0.0.1::8443",
             "-v",
-            f"{temporario / 'proxy.conf'}:/etc/nginx/conf.d/default.conf:ro",
+            f"{config_proxy}:/etc/nginx/conf.d/default.conf:ro",
             "-v",
             f"{temporario}:/etc/nginx/certs:ro",
             self.imagem,

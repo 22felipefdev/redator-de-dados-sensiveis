@@ -325,7 +325,8 @@ export default function App() {
                         return { url, largura, altura };
                     });
                 } else {
-                    nome = `${base}_censurado.png`;
+                    const extensao = blob.type === 'image/png' ? '.png' : arquivo.name.slice(base.length);
+                    nome = `${base}_censurado${extensao}`;
                     previa = [
                         {
                             url: URL.createObjectURL(blob),
