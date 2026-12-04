@@ -548,3 +548,9 @@ def extrair_evidencias(texto: str):
         "titulos": extrair_titulos(texto),
         "pis_nis": extrair_pis_nis(texto),
     }
+
+def normalizar_digitos(valor: str) -> str:
+    """Remove caracteres não numéricos de uma string."""
+    if not valor:
+        return ""
+    return re.sub(r"\D+", "", str(valor))
